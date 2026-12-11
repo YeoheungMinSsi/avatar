@@ -1,0 +1,16 @@
+# Python environments and cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+!.env.example
+
+# Model weights, local datasets and OS files
+*.pt
+*.pth
+*.h5
+*.onnx
+.DS_Store
