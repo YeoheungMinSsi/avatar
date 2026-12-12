@@ -6,7 +6,7 @@ import time
 import torch
 
 from .model import compute_nme, create_landmark_model, wing_loss
-from .prepare_dataset import build_dataloader
+from .prepare_dataset import DATA_ROOT, build_dataloader
 
 WEIGHTS_DIR = Path(__file__).resolve().parent
 _VERSION_PATTERN = re.compile(r"^face_landmark_v(\d+)\.pt$")
@@ -34,15 +34,17 @@ def latest_weights_path(weights_dir=WEIGHTS_DIR):
 
 
 def get_device(allow_cpu=False):
+    if torch.cuda.is_available():
+        print(f"CUDA GPU 사용: {torch.cuda.get_device_name()}")
+        return torch.device("cuda")
     if torch.backends.mps.is_available():
         print("Mac GPU(MPS) 가속 활성화됨: mps")
         return torch.device("mps")
 
-    print("경고: Mac GPU(MPS) 가속이 비활성화 상태입니다 (현재 CPU만 인식).")
     if not allow_cpu:
         raise RuntimeError(
-            "GPU 가속이 꺼져 있어 학습을 중단했습니다. "
-            "CPU로 강제 실행하려면 `--allow-cpu` 옵션을 붙여 실행하세요."
+            "CUDA 또는 MPS를 사용할 수 없습니다. "
+            "CPU로 학습하려면 `--allow-cpu` 옵션을 붙여 실행하세요."
         )
     print("CPU 모드로 학습을 계속 진행합니다.")
     return torch.device("cpu")
@@ -87,14 +89,15 @@ def main(
     patience=10,
     weights_path=None,
     allow_cpu=False,
+    data_root=DATA_ROOT,
 ):
     device = get_device(allow_cpu=allow_cpu)
     weights_path = Path(weights_path) if weights_path is not None else next_weights_path()
     weights_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"가중치 저장 예정 경로: {weights_path}")
 
-    train_loader, train_count = build_dataloader("train", batch_size=batch_size)
-    val_loader, val_count = build_dataloader("val", batch_size=batch_size)
+    train_loader, train_count = build_dataloader("train", batch_size=batch_size, data_root=data_root)
+    val_loader, val_count = build_dataloader("val", batch_size=batch_size, data_root=data_root)
     print(f"학습 샘플: {train_count}장 / 검증 샘플: {val_count}장")
     print(
         f"하이퍼파라미터: epochs={epochs}, batch_size={batch_size}, lr={learning_rate}, "
@@ -149,7 +152,8 @@ if __name__ == "__main__":
     parser.add_argument("--dropout", type=float, default=0.15, help="드롭아웃 비율 (기본: 0.15)")
     parser.add_argument("--patience", type=int, default=10, help="조기 종료 patience (기본: 10)")
     parser.add_argument("--out", type=Path, default=None, help="가중치 저장 경로 (미지정 시 v1, v2... 자동 생성)")
-    parser.add_argument("--allow-cpu", action="store_true", help="GPU 가속 없이 CPU로 학습 진행")
+    parser.add_argument("--data-root", type=Path, default=DATA_ROOT, help="데이터셋 경로 (기본: %(default)s)")
+    parser.add_argument("--allow-cpu", action="store_true", help="GPU를 사용할 수 없을 때 CPU 학습 허용")
     args = parser.parse_args()
     main(
         epochs=args.epochs,
@@ -160,4 +164,5 @@ if __name__ == "__main__":
         patience=args.patience,
         weights_path=args.out,
         allow_cpu=args.allow_cpu,
+        data_root=args.data_root,
     )
