@@ -1,0 +1,146 @@
+from pathlib import Path
+
+from PIL import Image
+import torch
+from torch.utils.data import DataLoader, Dataset
+from torchvision.transforms import ColorJitter, functional as TF
+
+from .model import INPUT_SIZE, NUM_LANDMARKS
+
+DATA_ROOT = Path(__file__).resolve().parents[4] / "Data" / "Landmark"
+
+
+def parse_wflw_csv(split="train", data_root=DATA_ROOT):
+    """WFLW labels.csv에서 (이미지 경로, 98x2 정규화 좌표) 리스트를 읽는다."""
+    split_dir = "train_data" if split == "train" else "test_data"
+    base_dir = Path(data_root) / split_dir
+    csv_path = base_dir / "labels.csv"
+    img_dir = base_dir / "imgs"
+
+    if not csv_path.exists():
+        raise FileNotFoundError(f"라벨 파일을 찾을 수 없습니다: {csv_path}")
+
+    samples = []
+    coord_count = NUM_LANDMARKS * 2
+    for line in csv_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        cols = line.split(",")
+        if len(cols) < coord_count + 1:
+            continue
+
+        img_name = Path(cols[-1].strip()).name
+        img_path = img_dir / img_name
+        if not img_path.exists():
+            continue
+
+        coords = [float(v) for v in cols[:coord_count]]
+        samples.append((img_path, coords))
+
+    return samples
+
+
+class WFLWDataset(Dataset):
+    def __init__(self, samples, input_size=INPUT_SIZE, training=False):
+        self.samples = samples
+        self.input_size = input_size
+        self.training = training
+        self.color_jitter = ColorJitter(brightness=0.2, contrast=0.2, saturation=0.15)
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, idx):
+        img_path, flat_coords = self.samples[idx]
+
+        with Image.open(img_path) as img:
+            image = img.convert("RGB")
+
+        if image.size != (self.input_size, self.input_size):
+            image = TF.resize(image, [self.input_size, self.input_size])
+
+        if self.training:
+            image = self.color_jitter(image)
+
+        tensor_img = TF.to_tensor(image)  # (3, 112, 112), 0~1 float32
+        landmarks = torch.tensor(flat_coords, dtype=torch.float32).view(NUM_LANDMARKS, 2)
+        return tensor_img, landmarks
+
+
+def build_dataloader(
+    split="train",
+    batch_size=64,
+    input_size=INPUT_SIZE,
+    num_workers=0,
+    data_root=DATA_ROOT,
+):
+    samples = parse_wflw_csv(split=split, data_root=data_root)
+    if not samples:
+        raise RuntimeError(f"{split} 데이터셋에서 샘플을 찾지 못했습니다.")
+
+    training = split == "train"
+    dataset = WFLWDataset(samples, input_size=input_size, training=training)
+    loader = DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=training,
+        num_workers=num_workers,
+    )
+    return loader, len(samples)
+
+
+if __name__ == "__main__":
+    import cv2
+    import numpy as np
+
+    for split in ("train", "val"):
+        try:
+            s = parse_wflw_csv(split)
+            print(f"[{split}] 샘플 수: {len(s)}장")
+        except FileNotFoundError as exc:
+            print(f"[{split}] 없음: {exc}")
+
+    loader, _ = build_dataloader("val", batch_size=16)
+    images, landmarks = next(iter(loader))
+    print(f"배치 형태 -> images: {tuple(images.shape)}, landmarks: {tuple(landmarks.shape)}")
+    print("미리보기 조작 -> d: 다음 | a: 이전 | q: 종료")
+
+    # WFLW 98점 부위별 색상 (BGR)
+    regions = [
+        (0, 33, (255, 160, 60)),    # 턱선 33
+        (33, 51, (60, 220, 255)),   # 눈썹 18
+        (51, 60, (80, 255, 120)),   # 코 9
+        (60, 76, (255, 100, 200)),  # 눈 윤곽 16
+        (76, 96, (80, 80, 255)),    # 입 20
+        (96, 98, (0, 255, 255)),    # 눈동자 2
+    ]
+
+    index = 0
+    total = images.shape[0]
+    scale = 4
+    try:
+        while True:
+            img = (images[index].permute(1, 2, 0).numpy() * 255).astype(np.uint8)
+            img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+            img = cv2.resize(img, (INPUT_SIZE * scale, INPUT_SIZE * scale), interpolation=cv2.INTER_LINEAR)
+            h, w = img.shape[:2]
+            pts = landmarks[index].numpy()
+
+            for start, end, color in regions:
+                for p in range(start, end):
+                    px = int(round(pts[p, 0] * w))
+                    py = int(round(pts[p, 1] * h))
+                    cv2.circle(img, (px, py), 2 if p < 96 else 4, color, -1)
+
+            cv2.putText(img, f"[{index + 1}/{total}] 98pt WFLW", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            cv2.imshow("WFLW 98-Point Preview", img)
+
+            key = cv2.waitKey(0) & 0xFF
+            if key == ord("q"):
+                break
+            if key == ord("d") and index < total - 1:
+                index += 1
+            elif key == ord("a") and index > 0:
+                index -= 1
+    finally:
+        cv2.destroyAllWindows()
