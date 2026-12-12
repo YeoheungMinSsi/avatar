@@ -9,6 +9,7 @@ __pycache__/
 !.env.example
 
 # Model weights, local datasets and OS files
+Data/
 *.pt
 *.pth
 *.h5
