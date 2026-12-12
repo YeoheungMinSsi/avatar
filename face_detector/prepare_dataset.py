@@ -4,8 +4,13 @@ import random
 
 from PIL import Image
 import torch
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import Dataset
 from torchvision.transforms import ColorJitter, functional as TF
+
+if "." in __package__:  # 프로젝트 루트에서 face.avatar.* 실행
+    from ..training_loader import TrainingLoader
+else:  # avatar 폴더에서 실행
+    from training_loader import TrainingLoader
 
 from .model import INPUT_SIZE
 
@@ -299,6 +304,7 @@ def build_dataloader(
     min_box_size=30,
     num_workers=0,
     data_root=DATA_ROOT,
+    pin_memory=False,
 ):
     samples = parse_wider_single_face(
         split=split,
@@ -310,11 +316,12 @@ def build_dataloader(
 
     training = split == "train"
     dataset = WiderSingleFaceDataset(samples, input_size=input_size, training=training)
-    loader = DataLoader(
+    loader = TrainingLoader(
         dataset,
         batch_size=batch_size,
         shuffle=training,
         num_workers=num_workers,
+        pin_memory=pin_memory,
     )
     return loader, len(samples)
 

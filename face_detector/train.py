@@ -81,8 +81,12 @@ def bbox_iou(y_pred, y_true):
     return (iou * mask).sum() / mask.sum().clamp(min=1.0)
 
 
-def run_epoch(model, loader, device, box_weight=5.0, optimizer=None):
+def run_epoch(model, loader, device, box_weight=5.0, optimizer=None, scaler=None):
     is_train = optimizer is not None
+    if scaler is None:
+        scaler = torch.amp.GradScaler("cuda", enabled=False)
+    amp = is_train and scaler.is_enabled()
+    cuda = device.type == "cuda"
     model.train(is_train)
 
     total_loss = 0.0
@@ -93,16 +97,21 @@ def run_epoch(model, loader, device, box_weight=5.0, optimizer=None):
     context = torch.enable_grad() if is_train else torch.no_grad()
     with context:
         for images, targets in loader:
-            images = images.to(device)
-            targets = targets.to(device)
+            images = images.to(device, non_blocking=cuda)
+            targets = targets.to(device, non_blocking=cuda)
+            if is_train:
+                optimizer.zero_grad(set_to_none=True)
 
-            preds = model(images)
+            with torch.autocast("cuda", enabled=amp):
+                preds = model(images)
+            # 좌표 기반 손실과 평가 지표는 FP32로 계산한다.
+            preds = preds.float()
             loss = face_detection_loss(preds, targets, box_weight=box_weight)
 
             if is_train:
-                optimizer.zero_grad()
-                loss.backward()
-                optimizer.step()
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
 
             batch_size = images.size(0)
             pos_count = targets[:, 0].sum().item()
@@ -126,14 +135,22 @@ def main(
     weights_path=None,
     allow_cpu=False,
     data_root=DATA_ROOT,
+    num_workers=1,
+    amp=True,
 ):
+    if num_workers < 0:
+        raise ValueError("--num-workers는 0 이상이어야 합니다.")
     device = get_device(allow_cpu=allow_cpu)
     weights_path = Path(weights_path) if weights_path is not None else next_weights_path()
     weights_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"가중치 저장 예정 경로: {weights_path}")
 
-    train_loader, train_count = build_dataloader("train", batch_size=batch_size, data_root=data_root)
-    val_loader, val_count = build_dataloader("val", batch_size=batch_size, data_root=data_root)
+    cuda = device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=cuda and amp, init_scale=1024)
+    print(f"AMP={scaler.is_enabled()} | workers={num_workers}", flush=True)
+    options = dict(batch_size=batch_size, data_root=data_root, pin_memory=cuda)
+    train_loader, train_count = build_dataloader("train", num_workers=num_workers, **options)
+    val_loader, val_count = build_dataloader("val", num_workers=0, **options)
     print(f"학습 샘플: {train_count}장 / 검증 샘플: {val_count}장")
     print(
         f"하이퍼파라미터: epochs={epochs}, batch_size={batch_size}, lr={learning_rate}, "
@@ -154,7 +171,7 @@ def main(
     for epoch in range(1, epochs + 1):
         t0 = time.time()
         train_loss, train_iou = run_epoch(
-            model, train_loader, device, box_weight=box_weight, optimizer=optimizer
+            model, train_loader, device, box_weight=box_weight, optimizer=optimizer, scaler=scaler
         )
         val_loss, val_iou = run_epoch(
             model, val_loader, device, box_weight=box_weight, optimizer=None
@@ -196,6 +213,8 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=None, help="가중치 파일 경로 (기본: pt/face_detector/에 버전별 저장)")
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT, help="데이터셋 경로 (기본: %(default)s)")
     parser.add_argument("--allow-cpu", action="store_true", help="GPU를 사용할 수 없을 때 CPU 학습 허용")
+    parser.add_argument("--num-workers", type=int, default=1, help="학습 로딩 작업자 수 (Windows는 스레드, 0이면 동기 로딩)")
+    parser.add_argument("--no-amp", action="store_true", help="CUDA 혼합 정밀도 학습 끄기")
     args = parser.parse_args()
     main(
         epochs=args.epochs,
@@ -208,4 +227,6 @@ if __name__ == "__main__":
         weights_path=args.out,
         allow_cpu=args.allow_cpu,
         data_root=args.data_root,
+        num_workers=args.num_workers,
+        amp=not args.no_amp,
     )

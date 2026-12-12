@@ -61,7 +61,28 @@ python -m face_detector.detect_webcam
 # 2단계: 98점 얼굴 랜드마크 미리보기 / 학습
 python -m face_landmark.prepare_dataset
 python -m face_landmark.train --epochs 20 --data-root ./Data/Landmark
+
+# 최신 랜드마크 가중치로 전체 검증셋 평가 후 50장 비교
+python -m face_landmark.test_model
+# 특정 가중치로 수치만 확인
+python -m face_landmark.test_model --weights ./pt/face_landmark/face_landmark_v4.pt --no-gui
 ```
+
+랜드마크 검증 창은 왼쪽에 정답(초록), 오른쪽에 예측(빨강) 98점을 표시합니다.
+`a`와 `d`로 이전·다음 이미지를 보고 `q`로 종료합니다. `--max-samples`는 미리보기 수만 제한합니다.
+NME는 각 얼굴의 평균 좌표 오차를 정답 양쪽 눈 바깥점 사이 거리로 나눈 백분율이며 낮을수록 좋습니다.
+검증 데이터가 다른 위치에 있으면 `--data-root`로 `test_data`의 상위 폴더를 지정하세요.
+
+## 학습 성능 옵션
+
+CUDA 학습은 기본으로 혼합 정밀도(AMP)를 사용합니다. 손실 계산과 검증은 FP32로 유지합니다.
+학습 중 작업자 1개가 기본으로 다음 배치를 준비합니다. 검증은 메인 스레드에서 진행합니다.
+Windows는 공유 메모리 할당 오류(1455)를 줄이기 위해 같은 프로세스의 스레드를 사용합니다.
+다른 운영체제에서는 PyTorch의 작업자 프로세스를 에폭 사이에도 유지합니다.
+
+- `--num-workers`로 작업자 수를 지정합니다. 동시에 학습할 때는 모델마다 별도로 적용됩니다.
+- 메모리가 부족하면 `--num-workers 0`으로 별도 작업자를 끄세요.
+- `--no-amp`를 추가하면 CUDA에서도 FP32로 학습합니다. CPU와 MPS에서는 AMP를 사용하지 않습니다.
 
 ## 가중치 저장
 

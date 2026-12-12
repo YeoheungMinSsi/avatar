@@ -61,8 +61,9 @@ class FaceLandmarkNet(nn.Module):
         # Spatial Soft-Argmax(DSNT)용 0~1 정규화 좌표 격자
         coords = (torch.arange(HEATMAP_SIZE, dtype=torch.float32) + 0.5) / float(HEATMAP_SIZE)
         grid_y, grid_x = torch.meshgrid(coords, coords, indexing="ij")
-        self.register_buffer("grid_x", grid_x.view(1, 1, HEATMAP_SIZE, HEATMAP_SIZE))
-        self.register_buffer("grid_y", grid_y.view(1, 1, HEATMAP_SIZE, HEATMAP_SIZE))
+        # meshgrid의 겹치는 메모리를 분리해 load_state_dict가 각 좌표에 쓸 수 있게 한다.
+        self.register_buffer("grid_x", grid_x.contiguous().view(1, 1, HEATMAP_SIZE, HEATMAP_SIZE))
+        self.register_buffer("grid_y", grid_y.contiguous().view(1, 1, HEATMAP_SIZE, HEATMAP_SIZE))
 
     def forward(self, x):
         f1 = self.s1(x)

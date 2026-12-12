@@ -2,8 +2,13 @@ from pathlib import Path
 
 from PIL import Image
 import torch
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import Dataset
 from torchvision.transforms import ColorJitter, functional as TF
+
+if "." in __package__:  # 프로젝트 루트에서 face.avatar.* 실행
+    from ..training_loader import TrainingLoader
+else:  # avatar 폴더에서 실행
+    from training_loader import TrainingLoader
 
 from .model import INPUT_SIZE, NUM_LANDMARKS
 
@@ -42,16 +47,20 @@ def parse_wflw_csv(split="train", data_root=DATA_ROOT):
 
 class WFLWDataset(Dataset):
     def __init__(self, samples, input_size=INPUT_SIZE, training=False):
-        self.samples = samples
+        # Windows 작업자마다 수백만 개의 Python 좌표 객체를 복제하지 않도록 모아 둔다.
+        self.paths = [path for path, _ in samples]
+        self.landmarks = torch.tensor(
+            [coords for _, coords in samples], dtype=torch.float32
+        ).view(len(samples), NUM_LANDMARKS, 2)
         self.input_size = input_size
         self.training = training
         self.color_jitter = ColorJitter(brightness=0.2, contrast=0.2, saturation=0.15)
 
     def __len__(self):
-        return len(self.samples)
+        return len(self.paths)
 
     def __getitem__(self, idx):
-        img_path, flat_coords = self.samples[idx]
+        img_path = self.paths[idx]
 
         with Image.open(img_path) as img:
             image = img.convert("RGB")
@@ -63,8 +72,7 @@ class WFLWDataset(Dataset):
             image = self.color_jitter(image)
 
         tensor_img = TF.to_tensor(image)  # (3, 112, 112), 0~1 float32
-        landmarks = torch.tensor(flat_coords, dtype=torch.float32).view(NUM_LANDMARKS, 2)
-        return tensor_img, landmarks
+        return tensor_img, self.landmarks[idx]
 
 
 def build_dataloader(
@@ -73,6 +81,7 @@ def build_dataloader(
     input_size=INPUT_SIZE,
     num_workers=0,
     data_root=DATA_ROOT,
+    pin_memory=False,
 ):
     samples = parse_wflw_csv(split=split, data_root=data_root)
     if not samples:
@@ -80,11 +89,12 @@ def build_dataloader(
 
     training = split == "train"
     dataset = WFLWDataset(samples, input_size=input_size, training=training)
-    loader = DataLoader(
+    loader = TrainingLoader(
         dataset,
         batch_size=batch_size,
         shuffle=training,
         num_workers=num_workers,
+        pin_memory=pin_memory,
     )
     return loader, len(samples)
 
