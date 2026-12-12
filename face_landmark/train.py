@@ -8,7 +8,8 @@ import torch
 from .model import compute_nme, create_landmark_model, wing_loss
 from .prepare_dataset import DATA_ROOT, build_dataloader
 
-WEIGHTS_DIR = Path(__file__).resolve().parent
+MODEL_DIR = Path(__file__).resolve().parent
+WEIGHTS_DIR = MODEL_DIR.parent / "pt" / MODEL_DIR.name
 _VERSION_PATTERN = re.compile(r"^face_landmark_v(\d+)\.pt$")
 
 
@@ -27,10 +28,14 @@ def next_weights_path(weights_dir=WEIGHTS_DIR):
 
 
 def latest_weights_path(weights_dir=WEIGHTS_DIR):
-    versions = _existing_versions(weights_dir)
-    if versions:
-        return Path(weights_dir) / f"face_landmark_v{max(versions)}.pt"
-    return Path(weights_dir) / "face_landmark_v1.pt"
+    weights_dir = Path(weights_dir)
+    # 새 저장 위치가 비어 있으면 이전 버전의 모델 폴더도 확인한다.
+    folders = (weights_dir, MODEL_DIR) if weights_dir == WEIGHTS_DIR else (weights_dir,)
+    for folder in folders:
+        versions = _existing_versions(folder)
+        if versions:
+            return folder / f"face_landmark_v{max(versions)}.pt"
+    return weights_dir / "face_landmark_v1.pt"
 
 
 def get_device(allow_cpu=False):
@@ -151,7 +156,7 @@ if __name__ == "__main__":
     parser.add_argument("--weight-decay", type=float, default=1e-4, help="AdamW 가중치 감쇠 (기본: 1e-4)")
     parser.add_argument("--dropout", type=float, default=0.15, help="드롭아웃 비율 (기본: 0.15)")
     parser.add_argument("--patience", type=int, default=10, help="조기 종료 patience (기본: 10)")
-    parser.add_argument("--out", type=Path, default=None, help="가중치 저장 경로 (미지정 시 v1, v2... 자동 생성)")
+    parser.add_argument("--out", type=Path, default=None, help="가중치 파일 경로 (기본: pt/face_landmark/에 버전별 저장)")
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT, help="데이터셋 경로 (기본: %(default)s)")
     parser.add_argument("--allow-cpu", action="store_true", help="GPU를 사용할 수 없을 때 CPU 학습 허용")
     args = parser.parse_args()

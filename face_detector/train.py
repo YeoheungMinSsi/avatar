@@ -8,7 +8,8 @@ import torch
 from .model import create_face_detector, decode_grid_predictions, face_detection_loss
 from .prepare_dataset import DATA_ROOT, build_dataloader
 
-WEIGHTS_DIR = Path(__file__).resolve().parent
+MODEL_DIR = Path(__file__).resolve().parent
+WEIGHTS_DIR = MODEL_DIR.parent / "pt" / MODEL_DIR.name
 WEIGHTS_PATH = WEIGHTS_DIR / "face_detector.pt"
 _VERSION_PATTERN = re.compile(r"^face_detector_v(\d+)\.pt$")
 
@@ -29,10 +30,16 @@ def next_weights_path(weights_dir=WEIGHTS_DIR):
 
 
 def latest_weights_path(weights_dir=WEIGHTS_DIR):
-    versions = _existing_versions(weights_dir)
-    if versions:
-        return Path(weights_dir) / f"face_detector_v{max(versions)}.pt"
-    return Path(weights_dir) / "face_detector.pt"
+    weights_dir = Path(weights_dir)
+    # 새 저장 위치가 비어 있으면 이전 버전의 모델 폴더도 확인한다.
+    folders = (weights_dir, MODEL_DIR) if weights_dir == WEIGHTS_DIR else (weights_dir,)
+    for folder in folders:
+        versions = _existing_versions(folder)
+        if versions:
+            return folder / f"face_detector_v{max(versions)}.pt"
+        if (folder / "face_detector.pt").is_file():
+            return folder / "face_detector.pt"
+    return weights_dir / "face_detector.pt"
 
 
 def get_device(allow_cpu=False):
@@ -186,7 +193,7 @@ if __name__ == "__main__":
     parser.add_argument("--dropout", type=float, default=0.2, help="드롭아웃 비율 (기본: 0.2)")
     parser.add_argument("--box-weight", type=float, default=5.0, help="박스 손실 가중치 (기본: 5.0)")
     parser.add_argument("--patience", type=int, default=15, help="조기 종료 patience (기본: 15)")
-    parser.add_argument("--out", type=Path, default=None, help="가중치 저장 경로 (미지정 시 v5, v6... 자동 생성)")
+    parser.add_argument("--out", type=Path, default=None, help="가중치 파일 경로 (기본: pt/face_detector/에 버전별 저장)")
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT, help="데이터셋 경로 (기본: %(default)s)")
     parser.add_argument("--allow-cpu", action="store_true", help="GPU를 사용할 수 없을 때 CPU 학습 허용")
     args = parser.parse_args()

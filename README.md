@@ -62,3 +62,15 @@ python -m face_detector.detect_webcam
 python -m face_landmark.prepare_dataset
 python -m face_landmark.train --epochs 20 --data-root ./Data/Landmark
 ```
+
+## 가중치 저장
+
+학습을 시작하면 프로젝트의 `pt/` 아래에 해당 모델의 폴더를 만들거나 기존 폴더를 사용합니다.
+
+| 모델 | 첫 학습의 기본 저장 경로 |
+| --- | --- |
+| 얼굴 검출 | `pt/face_detector/face_detector_v1.pt` |
+| 랜드마크 | `pt/face_landmark/face_landmark_v1.pt` |
+
+새 학습은 해당 폴더의 가장 높은 버전 번호에 1을 더합니다. 한 번의 학습에서는 검증 성능이 개선될 때 같은 파일을 갱신합니다.
+`--out`으로 파일 경로를 직접 지정할 수도 있습니다. 얼굴 검증과 웹캠은 새 폴더에 가중치가 없으면 기존 `face_detector/` 폴더를 확인합니다.
