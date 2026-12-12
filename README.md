@@ -7,12 +7,12 @@
 | 항목 | 버전 / 사양 |
 | :--- | :--- |
 | **OS** | macOS (`Darwin arm64`, Apple Silicon) |
-| **Python** | `3.9.6` |
-| **PyTorch (`torch`)** | `2.8.0` |
-| **torchvision** | `0.23.0` |
-| **OpenCV (`opencv-python`)** | `4.11.0` |
-| **Pillow** | `11.3.0` |
-| **NumPy** | `1.26.4` |
+| **Python** | `3.12.16` (`face_avatar/.venv`) |
+| **PyTorch (`torch`)** | `2.15.0` |
+| **torchvision** | `0.29.2` |
+| **OpenCV (`opencv-python`)** | `5.1.0` |
+| **Pillow** | `13.0.0` |
+| **NumPy** | `2.5.5` |
 | **가속 장치** | `CUDA` → `MPS (Apple Silicon)` → `CPU` 자동 선택 |
 
 ## 프로젝트 구조
