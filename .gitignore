@@ -10,6 +10,8 @@ __pycache__/
 
 # Model weights, local datasets and OS files
 Data/
+results/character_detector/
+*.pt.tmp
 *.pt
 *.pth
 *.h5

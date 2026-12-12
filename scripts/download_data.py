@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 from pathlib import Path
 import tarfile
 import urllib.request
@@ -7,6 +8,15 @@ import zipfile
 DEFAULT_OUT_DIR = Path(__file__).resolve().parents[1] / "Data"
 
 DATASETS = {
+    "character_face": {
+        "subdir": "CharacterFace",
+        "sha256": "50a8db591f0b9ed219c1d2a4556a97cea9456c2367037dc0d4094b2194a492c3",
+        "files": [(
+            "v1.4-raw.coco.zip",
+            "https://huggingface.co/datasets/deepghs/anime_face_detection/resolve/main/v1.4-raw.coco.zip",
+            ".v1.4-raw.complete",
+        )],
+    },
     "landmark": {
         "subdir": "Landmark",
         "files": [
@@ -47,7 +57,7 @@ DATASETS = {
 
 def download_file(url, dest_path):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req) as resp:
+    with urllib.request.urlopen(req, timeout=90) as resp:
         total = int(resp.headers.get("Content-Length", 0))
         downloaded = 0
         chunk_size = 1024 * 1024  # 1MB
@@ -96,8 +106,21 @@ def download_dataset(name, out_root, keep_archive=False, force=False):
             continue
 
         archive_path = target_dir / filename
-        download_file(url, archive_path)
+        if "sha256" in cfg:
+            marker = target_dir / extracted_dir
+            marker.unlink(missing_ok=True)
+            if force or not archive_path.is_file():
+                partial = archive_path.with_suffix(".zip.part")
+                download_file(url, partial)
+                partial.replace(archive_path)
+            with archive_path.open("rb") as src:
+                if hashlib.file_digest(src, "sha256").hexdigest() != cfg["sha256"]:
+                    raise ValueError(f"SHA-256 불일치: {archive_path}. --force로 다시 받으세요.")
+        else:
+            download_file(url, archive_path)
         extract_archive(archive_path, target_dir)
+        if "sha256" in cfg:
+            marker.write_text(cfg["sha256"], encoding="ascii")
         if not keep_archive:
             archive_path.unlink(missing_ok=True)
 
@@ -106,7 +129,8 @@ def download_dataset(name, out_root, keep_archive=False, force=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="WFLW(랜드마크) / WIDER FACE(얼굴 검출) 데이터셋 자동 다운로드")
+    parser = argparse.ArgumentParser(description="WFLW / WIDER FACE / Anime Face Detection 다운로드")
+    parser.add_argument("--character-face", action="store_true", help="캐릭터 얼굴 검출용 COCO 데이터 다운로드")
     parser.add_argument("--landmark", action="store_true", help="WFLW 98점 랜드마크 데이터셋 다운로드")
     parser.add_argument("--face", action="store_true", help="WIDER FACE 얼굴 검출 데이터셋 다운로드")
     parser.add_argument("--all", action="store_true", help="모든 데이터셋 다운로드")
@@ -117,19 +141,23 @@ def main():
 
     targets = []
     if args.all:
-        targets = ["landmark", "face"]
+        targets = list(DATASETS)
     else:
         if args.landmark:
             targets.append("landmark")
         if args.face:
             targets.append("face")
+        if args.character_face:
+            targets.append("character_face")
 
     if not targets:
-        parser.error("--landmark, --face, --all 중 하나 이상을 지정하세요.")
+        parser.error("--landmark, --face, --character-face, --all 중 하나 이상을 지정하세요.")
 
     for name in targets:
         saved_dir = download_dataset(name, args.out, keep_archive=args.keep_archive, force=args.force)
-        if name == "landmark":
+        if name == "character_face":
+            print(f'  학습 실행 예시: python -m character_detector.train --data-root "{saved_dir}"')
+        elif name == "landmark":
             print(f"  학습 실행 예시: python -m face_landmark.train --epochs 20 --data-root \"{saved_dir}\"")
         else:
             print(f"  학습 실행 예시: python -m face_detector.train --data-root \"{saved_dir}\"")
