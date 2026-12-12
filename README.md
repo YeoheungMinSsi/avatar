@@ -6,14 +6,14 @@
 
 | 항목 | 버전 / 사양 |
 | :--- | :--- |
-| **OS** | macOS (`Darwin arm64`, Apple Silicon) |
+| **OS** | Windows x64 / macOS 14 이상 (Apple Silicon) |
 | **Python** | `3.12.16` (`face_avatar/.venv`) |
-| **PyTorch (`torch`)** | `2.15.0` |
-| **torchvision** | `0.29.2` |
+| **PyTorch (`torch`)** | Windows `2.11.0+cu128` / Mac `2.15.0` |
+| **torchvision** | Windows `0.26.0+cu128` / Mac `0.29.2` |
 | **OpenCV (`opencv-python`)** | `5.1.0` |
 | **Pillow** | `13.0.0` |
 | **NumPy** | `2.5.5` |
-| **가속 장치** | `CUDA` → `MPS (Apple Silicon)` → `CPU` 자동 선택 |
+| **학습 장치** | CUDA → MPS 순으로 확인하며 GPU가 없으면 `--allow-cpu`를 지정한 경우에만 CPU 사용 |
 
 ## 프로젝트 구조
 
@@ -37,13 +37,14 @@ source .venv/bin/activate
 # 활성화 (Windows PowerShell)
 .\.venv\Scripts\Activate.ps1
 
-# Mac / 일반 환경
-pip install -r requirements.txt
-
-# Windows NVIDIA GPU (CUDA 12.4)
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
-pip install -r requirements.txt
+# 가상환경 활성화 후 모든 운영체제에서 동일하게 설치
+python -m pip install -r requirements.txt
+python -c "import torch; print(torch.__version__, 'CUDA', torch.cuda.is_available(), 'MPS', torch.backends.mps.is_available())"
 ```
+
+Windows x64에서는 NVIDIA GPU가 없는 PC에도 CUDA 12.8 지원 패키지를 설치합니다.
+CUDA 학습에는 호환되는 NVIDIA GPU와 드라이버가 필요합니다.
+CUDA와 MPS가 모두 비활성 상태라면 학습 명령 끝에 `--allow-cpu`를 추가해 CPU로 실행할 수 있습니다.
 
 ## 데이터 다운로드 및 실행
 

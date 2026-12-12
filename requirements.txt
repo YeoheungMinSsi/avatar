@@ -1,11 +1,16 @@
-# Mac / 일반 환경:
-#   pip install -r requirements.txt
-# Windows NVIDIA GPU (CUDA 12.4):
-#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
-#   pip install -r requirements.txt
+# Windows x64에서는 CUDA 지원 빌드를 설치하고 학습 시 GPU 사용 여부를 확인한다.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0+cu128 ; sys_platform == "win32" and platform_machine == "AMD64"
+torchvision==0.26.0+cu128 ; sys_platform == "win32" and platform_machine == "AMD64"
 
-torch
-torchvision
+# Apple Silicon (macOS 14 이상)
+torch==2.15.0 ; sys_platform == "darwin" and platform_machine == "arm64"
+torchvision==0.29.2 ; sys_platform == "darwin" and platform_machine == "arm64"
+
+# 기타 환경은 기존처럼 호환되는 버전을 선택한다.
+torch ; (sys_platform != "win32" or platform_machine != "AMD64") and (sys_platform != "darwin" or platform_machine != "arm64")
+torchvision ; (sys_platform != "win32" or platform_machine != "AMD64") and (sys_platform != "darwin" or platform_machine != "arm64")
+
 pillow
 opencv-python
 numpy
