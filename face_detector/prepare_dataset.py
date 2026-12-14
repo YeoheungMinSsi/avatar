@@ -8,13 +8,15 @@ from torch.utils.data import Dataset
 from torchvision.transforms import ColorJitter, functional as TF
 
 if "." in __package__:  # 프로젝트 루트에서 face.avatar.* 실행
-    from ..training_loader import TrainingLoader
+    from ..training_loader import ImageCache, TrainingLoader
 else:  # avatar 폴더에서 실행
-    from training_loader import TrainingLoader
+    from training_loader import ImageCache, TrainingLoader
 
 from .model import INPUT_SIZE
 
-DATA_ROOT = Path(__file__).resolve().parents[4] / "Data" / "Face"
+DATA_ROOT = Path(__file__).resolve().parents[1] / "Data" / "Face"
+if not DATA_ROOT.exists():
+    DATA_ROOT = Path(__file__).resolve().parents[4] / "Data" / "Face"
 PAD_COLOR = (114, 114, 114)
 
 
@@ -209,17 +211,30 @@ class WiderSingleFaceDataset(Dataset):
         self.input_size = input_size
         self.training = training
         self.neg_prob = neg_prob
+        self.cache = None
         self.color_jitter = ColorJitter(brightness=0.2, contrast=0.2, saturation=0.15)
 
     def __len__(self):
         return len(self.samples)
 
+    def cache_images(self, max_side, workers):
+        """동일한 WIDER 원본은 한 번만 디코딩하고, 증강은 매 epoch 새로 적용한다."""
+        self.cache = ImageCache((row[0] for row in self.samples), max_side, workers)
+
     def __getitem__(self, idx):
         img_path, (has_face, raw_x1, raw_y1, raw_w, raw_h), safe_crop = self.samples[idx]
 
-        with Image.open(img_path) as img:
-            image = img.convert("RGB")
-            img_w, img_h = image.size
+        if self.cache:
+            image, (orig_w, orig_h) = self.cache[img_path]
+        else:
+            with Image.open(img_path) as img:
+                image, (orig_w, orig_h) = img.convert("RGB"), img.size
+        img_w, img_h = image.size
+        sx, sy = img_w / orig_w, img_h / orig_h
+        raw_x1, raw_w = raw_x1 * sx, raw_w * sx
+        raw_y1, raw_h = raw_y1 * sy, raw_h * sy
+        if safe_crop is not None:
+            safe_crop = tuple(v * s for v, s in zip(safe_crop, (sx, sy, sx, sy)))
 
         x1 = max(0.0, min(raw_x1, float(img_w)))
         y1 = max(0.0, min(raw_y1, float(img_h)))

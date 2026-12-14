@@ -6,13 +6,18 @@ from torch.utils.data import Dataset
 from torchvision.transforms import ColorJitter, functional as TF
 
 if "." in __package__:  # 프로젝트 루트에서 face.avatar.* 실행
-    from ..training_loader import TrainingLoader
+    from ..training_loader import ImageCache, TrainingLoader
 else:  # avatar 폴더에서 실행
-    from training_loader import TrainingLoader
+    from training_loader import ImageCache, TrainingLoader
 
 from .model import INPUT_SIZE, NUM_LANDMARKS
+from .topology import correct_training_order
 
-DATA_ROOT = Path(__file__).resolve().parents[4] / "Data" / "Landmark"
+DATA_ROOT = Path(__file__).resolve().parents[1] / "Data" / "LandmarkRGB"
+if not DATA_ROOT.exists():
+    DATA_ROOT = Path(__file__).resolve().parents[1] / "Data" / "Landmark"
+    if not DATA_ROOT.exists():
+        DATA_ROOT = Path(__file__).resolve().parents[4] / "Data" / "Landmark"
 
 
 def parse_wflw_csv(split="train", data_root=DATA_ROOT):
@@ -54,6 +59,7 @@ class WFLWDataset(Dataset):
         ).view(len(samples), NUM_LANDMARKS, 2)
         self.input_size = input_size
         self.training = training
+        self.corrected = correct_training_order(self.landmarks) if training else 0
         self.color_jitter = ColorJitter(brightness=0.2, contrast=0.2, saturation=0.15)
 
     def __len__(self):
@@ -86,6 +92,8 @@ def build_dataloader(
     samples = parse_wflw_csv(split=split, data_root=data_root)
     if not samples:
         raise RuntimeError(f"{split} 데이터셋에서 샘플을 찾지 못했습니다.")
+    if split == "train":
+        check_dynamic_range(samples)
 
     training = split == "train"
     dataset = WFLWDataset(samples, input_size=input_size, training=training)
@@ -97,6 +105,33 @@ def build_dataloader(
         pin_memory=pin_memory,
     )
     return loader, len(samples)
+
+
+def check_dynamic_range(samples):
+    """일부 배포본은 RGB가 0/1로 양자화되어 있다. 원래 명암은 복구할 수 없다."""
+    for path, _ in samples[::max(1, len(samples) // 24)][:24]:
+        with Image.open(path) as image:
+            if max(high for _, high in image.convert("RGB").getextrema()) > 1:
+                return
+    raise ValueError("사진이 0/1 값만 포함합니다. python -m face_landmark.prepare_rgb 로 원본을 준비하세요.")
+
+
+class CachedBatches:
+    """고정 크기 WFLW 이미지를 uint8 배치로 읽는다. 색상 증강은 장치에서 수행한다."""
+    def __init__(self, loader, workers):
+        dataset = loader.dataset
+        self.loader = loader
+        self.cache = ImageCache(dataset.paths, INPUT_SIZE, workers)
+        if len(self.cache.offsets) != len(dataset) or any(
+            size != (INPUT_SIZE, INPUT_SIZE) for _, size, _ in self.cache.offsets.values()
+        ):
+            raise ValueError("--cache는 중복 경로가 없는 112×112 WFLW 데이터만 지원합니다.")
+        self.cache.data = self.cache.data.reshape(len(dataset), INPUT_SIZE, INPUT_SIZE, 3)
+
+    def __iter__(self):
+        for indices in self.loader.batch_sampler:
+            rgb = torch.from_numpy(self.cache.data[indices]).permute(0, 3, 1, 2)
+            yield rgb, self.loader.dataset.landmarks[indices]
 
 
 if __name__ == "__main__":

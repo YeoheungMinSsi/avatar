@@ -9,7 +9,7 @@ import torch
 
 from .model import INPUT_SIZE, compute_nme, create_landmark_model, wing_loss
 from .prepare_dataset import DATA_ROOT, build_dataloader
-from .train import MODEL_DIR, get_device, latest_weights_path
+from .train import get_device, latest_weights_path
 
 
 @torch.inference_mode()
@@ -78,8 +78,7 @@ def main(weights_path=None, batch_size=64, no_gui=False, max_samples=50, data_ro
     if not weights.is_file():
         raise FileNotFoundError(f"가중치 파일을 찾을 수 없습니다: {weights} (--weights로 지정)")
     if data_root is None:
-        local = MODEL_DIR.parent / "Data" / "Landmark"
-        data_root = local if (local / "test_data" / "labels.csv").is_file() else DATA_ROOT
+        data_root = DATA_ROOT
 
     device = get_device(allow_cpu=True)
     print(f"평가 장치: {device} | 가중치: {weights} | 데이터: {data_root}")

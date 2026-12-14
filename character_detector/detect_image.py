@@ -7,18 +7,28 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 import torch
 
-from .prepare_dataset import INPUT_SIZE, ROOT, create_face_detector, letterbox_image
+from .prepare_dataset import INPUT_SIZE, ROOT, TRAIN_SIZE, create_face_detector, letterbox_image
+from .pyramid import PyramidDetector, is_pyramid_state
 from .train import device_for_model, weights_path
 
 DEFAULT_THRESHOLD = 0.625
 FAST_THRESHOLD = 0.55
 SCALES = (160, INPUT_SIZE, 384, 640)
+PYRAMID_SCALES = (192, TRAIN_SIZE, 896)
+RETRY_THRESHOLD = 0.4
+
+
+def default_threshold(model, fast=False):
+    if isinstance(model, PyramidDetector):
+        return 0.475 if fast else 0.55
+    return FAST_THRESHOLD if fast else DEFAULT_THRESHOLD
 
 
 def load_model(weights=None, device=None):
     path = Path(weights) if weights else weights_path()
-    model = create_face_detector()
-    model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    model = PyramidDetector() if is_pyramid_state(state) else create_face_detector()
+    model.load_state_dict(state)
     return model.to(device or device_for_model()).eval()
 
 
@@ -69,35 +79,83 @@ def merge_scales(candidates):
 
 
 @torch.inference_mode()
-def predict_batch(model, images, threshold, fast=False):
-    """각 원본 이미지에 대해 픽셀 좌표 xyxy와 점수 배열을 반환한다."""
+def scale_candidates(model, images, side, cutoff):
+    """패딩을 제거해 모든 검출 헤드의 후보를 원본 이미지 좌표로 변환한다."""
     device = next(model.parameters()).device
     candidates = [[] for _ in images]
-    for side in ((INPUT_SIZE,) if fast else SCALES):
-        padded = [letterbox_image(image, side) for image in images]
-        data = np.stack([np.asarray(item[0]) for item in padded])
-        x = torch.from_numpy(data).permute(0, 3, 1, 2).to(device).float() / 255
-        pred = model(x).float().cpu()
-        # 너비·높이 출력은 학습 시 256픽셀 기준이며 중심은 현재 격자 기준이다.
-        pred[:, 3:5] *= INPUT_SIZE / side
+    padded = [letterbox_image(image, side) for image in images]
+    data = np.stack([np.asarray(item[0]) for item in padded])
+    x = torch.from_numpy(data).permute(0, 3, 1, 2).to(device).float() / 255
+    output = model(x)
+    if torch.is_tensor(output):
+        # v1/v2에서만 256픽셀을 기준으로 박스 크기를 보정한다.
+        output[:, 3:5] *= INPUT_SIZE / side
+        output = [output]
+    for level in output:
+        pred = level.float().cpu()
         for grid, image, (_, sx, sy, px, py), group in zip(pred, images, padded, candidates):
-            boxes, scores = decode(grid, threshold if fast else min(threshold, 0.27))
+            boxes, scores = decode(grid, cutoff)
             boxes = (boxes * side - [px, py, px, py]) / [sx, sy, sx, sy]
             boxes = boxes.clip(0, [*image.size, *image.size])
             valid = (boxes[:, 2:] > boxes[:, :2]).all(axis=1)
             group.append((boxes[valid], scores[valid]))
+    return candidates
+
+
+def collect_candidates(model, images, scales, threshold):
+    candidates = [[] for _ in images]
+    for side in scales:
+        for group, levels in zip(candidates, scale_candidates(model, images, side, min(threshold, 0.27))):
+            group.extend(levels)
     results = []
     for group in candidates:
-        boxes, scores = group[0] if fast else merge_scales(group)
-        keep = scores >= threshold
-        results.append((boxes[keep], scores[keep]))
+        results.append(group[0] if len(group) == 1 else merge_scales(group))
     return results
 
 
-def detect_faces(model, image, threshold=None, fast=False):
+def retry_detection(model, image, initial, threshold, floor):
+    # 큰 입력은 한 장씩 처리해 재시도 시 최대 메모리 사용량을 제한한다.
+    pyramid = isinstance(model, PyramidDetector)
+    attempts = [initial]
+    for adjusted in (False, True):
+        if adjusted:
+            source = ImageOps.autocontrast(ImageOps.grayscale(image), cutoff=1).convert("RGB")
+            scales = PYRAMID_SCALES if pyramid else SCALES
+        else:
+            source = image
+            scales = (1152,) if pyramid else (896,)
+        boxes, scores = collect_candidates(model, [source], scales, threshold)[0]
+        keep = scores >= threshold
+        if keep.any():
+            return boxes[keep], scores[keep]
+        attempts.append((boxes, scores))
+    # 기준 완화 시 오탐을 줄이기 위해 가장 높은 점수의 한 건만 채택한다.
+    boxes, scores = max(attempts, key=lambda pair: pair[1][0] if len(pair[1]) else 0)
+    count = int(len(scores) > 0 and scores[0] >= floor)
+    return boxes[:count], scores[:count]
+
+
+def predict_batch(model, images, threshold=None, fast=False, retry=True):
+    """기준을 직접 지정하면 재검출에서도 해당 최저 점수를 지킨다."""
+    floor = RETRY_THRESHOLD if threshold is None else threshold
     if threshold is None:
-        threshold = FAST_THRESHOLD if fast else DEFAULT_THRESHOLD
-    boxes, scores = predict_batch(model, [image], threshold, fast)[0]
+        threshold = default_threshold(model, fast)
+    if isinstance(model, PyramidDetector):
+        scales = (TRAIN_SIZE,) if fast else PYRAMID_SCALES
+    else:
+        scales = (INPUT_SIZE,) if fast else SCALES
+    results = []
+    for image, (boxes, scores) in zip(images, collect_candidates(model, images, scales, threshold)):
+        keep = scores >= threshold
+        if retry and not fast and not keep.any():
+            results.append(retry_detection(model, image, (boxes, scores), threshold, floor))
+        else:
+            results.append((boxes[keep], scores[keep]))
+    return results
+
+
+def detect_faces(model, image, threshold=None, fast=False, retry=True):
+    boxes, scores = predict_batch(model, [image], threshold, fast, retry)[0]
     boxes = np.rint(boxes).astype(int)
     return [{"box": box.tolist(), "score": float(score)} for box, score in zip(boxes, scores)
             if box[2] > box[0] and box[3] > box[1]]
@@ -108,13 +166,12 @@ def main():
     parser.add_argument("--image", required=True, type=Path)
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--threshold", type=float)
-    parser.add_argument("--fast", action="store_true", help="기존 256픽셀 단일 해상도 추론")
+    parser.add_argument("--no-retry", action="store_true", help="얼굴 미검출 시 자동 재시도 끄기")
+    parser.add_argument("--fast", action="store_true", help="모델 학습 크기에서 한 번만 추론")
     parser.add_argument("--out", type=Path, help="새 결과 폴더")
     parser.add_argument("--show", action="store_true", help="결과 이미지 열기")
     args = parser.parse_args()
-    if args.threshold is None:
-        args.threshold = FAST_THRESHOLD if args.fast else DEFAULT_THRESHOLD
-    if not 0 < args.threshold <= 1:
+    if args.threshold is not None and not 0 < args.threshold <= 1:
         parser.error("--threshold는 0보다 크고 1 이하여야 합니다.")
     weights = args.weights or weights_path()
     with Image.open(args.image) as src:
@@ -122,7 +179,9 @@ def main():
         background = Image.new("RGB", image.size, (114, 114, 114))
         background.paste(image, mask=image.getchannel("A"))
         image = background
-    faces = detect_faces(load_model(weights), image, args.threshold, args.fast)
+    model = load_model(weights)
+    retry = not (args.no_retry or args.fast)
+    faces = detect_faces(model, image, args.threshold, args.fast, retry)
     out = args.out or ROOT / "results" / "character_detector" / args.image.stem
     if not args.out:
         base = out
@@ -141,7 +200,9 @@ def main():
         draw.text((x1+2, y1+2), f"{i}: {face['score']:.2f}", fill="white", stroke_width=2, stroke_fill="black")
     result.save(out / "detected.png")
     metadata = dict(image=str(args.image), size=image.size, weights=weights.name,
-                    threshold=args.threshold, fast=args.fast, faces=faces)
+                    threshold=args.threshold or default_threshold(model, args.fast),
+                    retry=retry, retry_threshold=(args.threshold or RETRY_THRESHOLD) if retry else None,
+                    fast=args.fast, faces=faces)
     (out / "faces.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"검출된 얼굴 {len(faces)}개 | {out}")
     if args.show:

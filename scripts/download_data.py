@@ -17,21 +17,6 @@ DATASETS = {
             ".v1.4-raw.complete",
         )],
     },
-    "landmark": {
-        "subdir": "Landmark",
-        "files": [
-            (
-                "test_data.tar.gz",
-                "https://huggingface.co/datasets/duongnguy/WFLW_augmented/resolve/main/test_data.tar.gz",
-                "test_data",
-            ),
-            (
-                "train_data.tar.gz",
-                "https://huggingface.co/datasets/duongnguy/WFLW_augmented/resolve/main/train_data.tar.gz",
-                "train_data",
-            ),
-        ],
-    },
     "face": {
         "subdir": "Face",
         "files": [
@@ -128,10 +113,34 @@ def download_dataset(name, out_root, keep_archive=False, force=False):
     return target_dir
 
 
+def download_character_landmark(root, force=False):
+    dest = Path(root) / "CharacterLandmark"
+    dest.mkdir(parents=True, exist_ok=True)
+    files = (
+        ("data.zip", "huggan/anime-faces/resolve/67ebcf8c69b45feb3883d695f04227078a6c9da9",
+         "b50c3f2e1bbad0d119f8c5748a0d01138cb56152fb8997ce5c8b139129bf3c23"),
+        ("landmarks.npz", "nikhilr01/anime-faces-landmarks/resolve/main",
+         "0ff173f817c5d8149c056328ec17bf050c73d823b0e46e190e2208530c3528aa"),
+    )
+    for name, source, digest in files:
+        path = dest / name
+        request = force or not path.is_file()
+        candidate = path.with_suffix(path.suffix + ".part") if request else path
+        if request:
+            download_file(f"https://huggingface.co/datasets/{source}/{name}", candidate)
+        with candidate.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                raise ValueError(f"SHA-256 불일치: {candidate}. --force로 다시 받으세요.")
+        if request:
+            candidate.replace(path)
+    print(f'python -m character_landmark.prepare_dataset --data-root "{dest}"')
+
+
 def main():
     parser = argparse.ArgumentParser(description="WFLW / WIDER FACE / Anime Face Detection 다운로드")
     parser.add_argument("--character-face", action="store_true", help="캐릭터 얼굴 검출용 COCO 데이터 다운로드")
-    parser.add_argument("--landmark", action="store_true", help="WFLW 98점 랜드마크 데이터셋 다운로드")
+    parser.add_argument("--character-landmark", action="store_true", help="캐릭터 얼굴 크롭 및 28점 자동 라벨 다운로드")
+    parser.add_argument("--landmark", action="store_true", help="WIDER 원본 및 WFLW 정답으로 RGB 데이터셋 준비")
     parser.add_argument("--face", action="store_true", help="WIDER FACE 얼굴 검출 데이터셋 다운로드")
     parser.add_argument("--all", action="store_true", help="모든 데이터셋 다운로드")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="저장 상위 디렉토리 (기본: ./Data)")
@@ -143,24 +152,33 @@ def main():
     if args.all:
         targets = list(DATASETS)
     else:
-        if args.landmark:
-            targets.append("landmark")
-        if args.face:
+        if args.face or args.landmark:
             targets.append("face")
         if args.character_face:
             targets.append("character_face")
 
-    if not targets:
-        parser.error("--landmark, --face, --character-face, --all 중 하나 이상을 지정하세요.")
+    if args.character_landmark or args.all:
+        download_character_landmark(args.out, args.force)
+    elif not targets:
+        parser.error("--landmark, --face, --character-face, --character-landmark, --all 중 하나 이상을 지정하세요.")
 
     for name in targets:
         saved_dir = download_dataset(name, args.out, keep_archive=args.keep_archive, force=args.force)
         if name == "character_face":
             print(f'  학습 실행 예시: python -m character_detector.train --data-root "{saved_dir}"')
-        elif name == "landmark":
-            print(f"  학습 실행 예시: python -m face_landmark.train --epochs 20 --data-root \"{saved_dir}\"")
         else:
             print(f"  학습 실행 예시: python -m face_detector.train --data-root \"{saved_dir}\"")
+
+    if args.landmark or args.all:
+        from subprocess import run
+        import sys
+        root = args.out.resolve()
+        dest = root / "LandmarkRGB"
+        if args.force or not all((dest / split / "labels.csv").is_file()
+                                 for split in ("train_data", "test_data")):
+            run([sys.executable, "-m", "face_landmark.prepare_rgb", "--data", str(root)],
+                cwd=DEFAULT_OUT_DIR.parent, check=True)
+        print(f'  학습 실행 예시: python -m face_landmark.train --augment --heatmap-weight 0.05 --data-root "{dest}"')
 
 
 if __name__ == "__main__":

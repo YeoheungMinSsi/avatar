@@ -1,0 +1,12 @@
+{
+  "source": "CharacterFace/train",
+  "landmark": "character_landmark_v3.pt",
+  "mouth": "character_segmentation_mouth_v1.pt",
+  "method": "One manually reviewed row per image. Visible pointed teeth only.",
+  "samples": [
+    {"id": 148, "image": "107941432_p0_master1200_jpg", "row": "upper", "count": 7, "ratio": 0.35467753},
+    {"id": 2028, "image": "603305_jpg", "row": "upper", "count": 4, "ratio": 0.18975325},
+    {"id": 2359, "image": "2690833_jpg", "row": "upper", "count": 4, "ratio": 0.29396331},
+    {"id": 7200, "image": "107925601_p0_master1200_jpg", "row": "lower", "count": 5, "ratio": 0.33681163}
+  ]
+}

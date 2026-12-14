@@ -6,7 +6,9 @@ import time
 import torch
 
 from .model import compute_nme, create_landmark_model, wing_loss
-from .prepare_dataset import DATA_ROOT, build_dataloader
+from .prepare_dataset import CachedBatches, DATA_ROOT, build_dataloader
+from .model.losses import heatmap_loss
+from .topology import mirror_indices
 
 MODEL_DIR = Path(__file__).resolve().parent
 WEIGHTS_DIR = MODEL_DIR.parent / "pt" / MODEL_DIR.name
@@ -55,7 +57,31 @@ def get_device(allow_cpu=False):
     return torch.device("cpu")
 
 
-def run_epoch(model, loader, device, optimizer=None, scaler=None):
+def augment_geometry(images, points, *, flip_order=None):
+    """동일한 회전·배율·평행이동을 이미지와 좌표에 적용한 뒤 좌우 반전 시 채널도 교환."""
+    params = torch.rand((len(images), 5), device=images.device)
+    angle = (params[:, 0] - 0.5) * 0.75
+    flip = params[:, 1] < 0.5
+    sign = 1 - 2 * flip.float()
+    c, s = torch.cos(angle), torch.sin(angle)
+    rotation = torch.stack((c * sign, -s * sign, s, c), dim=-1).view(-1, 2, 2)
+    xy = (2 * points - 1) @ rotation.transpose(1, 2)
+    span = xy.amax(dim=1) - xy.amin(dim=1)
+    zoom = torch.minimum(0.83 + params[:, 2] * 0.31, 1.96 / span.amax(dim=1))
+    xy *= zoom[:, None, None]
+    shift = (params[:, 3:] - 0.5) * 0.36
+    shift = shift.clamp(min=-0.99 - xy.amin(dim=1), max=0.99 - xy.amax(dim=1))
+    out = (xy + shift[:, None, :] + 1) / 2
+    order = mirror_indices() if flip_order is None else flip_order
+    out = torch.where(flip[:, None, None], out[:, order], out)
+    inverse = rotation.transpose(1, 2) / zoom[:, None, None]
+    theta = torch.cat((inverse, -inverse @ shift.unsqueeze(-1)), dim=2)
+    grid = torch.nn.functional.affine_grid(theta, images.shape, align_corners=False)
+    images = torch.nn.functional.grid_sample(images, grid, padding_mode="reflection", align_corners=False)
+    return images, out
+
+
+def run_epoch(model, loader, device, optimizer=None, scaler=None, heatmap_weight=0.0, augment=False):
     is_train = optimizer is not None
     if scaler is None:
         scaler = torch.amp.GradScaler("cuda", enabled=False)
@@ -71,15 +97,29 @@ def run_epoch(model, loader, device, optimizer=None, scaler=None):
     with context:
         for images, landmarks in loader:
             images = images.to(device, non_blocking=cuda)
+            if images.dtype == torch.uint8:
+                images = images.float().div_(255)
+                if is_train:
+                    # 배치 내 사진별 밝기, 대비, 채널 이득을 독립적으로 조절한다.
+                    jitter = torch.rand((len(images), 5, 1, 1), device=device) - 0.5
+                    images.mul_(1 + 0.4 * jitter[:, :1] + 0.18 * jitter[:, 2:])
+                    images.add_(0.2 * jitter[:, 1:2]).clamp_(0, 1)
             landmarks = landmarks.to(device, non_blocking=cuda)
+            if is_train and augment:
+                images, landmarks = augment_geometry(images, landmarks)
             if is_train:
                 optimizer.zero_grad(set_to_none=True)
 
             with torch.autocast("cuda", enabled=amp):
-                preds = model(images)
+                if is_train and heatmap_weight:
+                    preds, logits = model(images, return_logits=True)
+                else:
+                    preds = model(images)
             # 좌표 기반 손실과 평가 지표는 FP32로 계산한다.
             preds = preds.float()
             loss = wing_loss(preds, landmarks)
+            if is_train and heatmap_weight:
+                loss = loss + heatmap_weight * heatmap_loss(logits, landmarks)
 
             if is_train:
                 scaler.scale(loss).backward()
@@ -106,6 +146,10 @@ def main(
     data_root=DATA_ROOT,
     num_workers=2,
     amp=True,
+    cache=False,
+    heatmap_weight=0.0,
+    init_weights=None,
+    augment=False,
 ):
     if num_workers < 0:
         raise ValueError("--num-workers는 0 이상이어야 합니다.")
@@ -121,12 +165,22 @@ def main(
     train_loader, train_count = build_dataloader("train", num_workers=num_workers, **options)
     val_loader, val_count = build_dataloader("val", num_workers=0, **options)
     print(f"학습 샘플: {train_count}장 / 검증 샘플: {val_count}장")
+    print(f"좌우 인덱스 교정: {train_loader.dataset.corrected}장")
+    if cache:
+        train_loader = CachedBatches(train_loader, num_workers)
+        val_loader = CachedBatches(val_loader, num_workers)
     print(
         f"하이퍼파라미터: epochs={epochs}, batch_size={batch_size}, lr={learning_rate}, "
         f"weight_decay={weight_decay}, dropout={dropout}, patience={patience}"
     )
 
     model = create_landmark_model(dropout=dropout).to(device)
+    if init_weights:
+        if Path(init_weights).resolve() == weights_path.resolve():
+            raise ValueError("초기 가중치와 저장 경로는 달라야 합니다.")
+        model.load_state_dict(torch.load(init_weights, map_location="cpu", weights_only=True))
+    if cuda:
+        model.to(memory_format=torch.channels_last)
     param_count = sum(p.numel() for p in model.parameters())
     print(f"모델 파라미터 수: {param_count:,}")
 
@@ -138,7 +192,10 @@ def main(
 
     for epoch in range(1, epochs + 1):
         t0 = time.time()
-        train_loss, train_nme = run_epoch(model, train_loader, device, optimizer=optimizer, scaler=scaler)
+        train_loss, train_nme = run_epoch(
+            model, train_loader, device, optimizer=optimizer, scaler=scaler,
+            heatmap_weight=heatmap_weight, augment=augment,
+        )
         val_loss, val_nme = run_epoch(model, val_loader, device, optimizer=None)
         lr = optimizer.param_groups[0]["lr"]
         scheduler.step()
@@ -167,6 +224,10 @@ def main(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--cache", action="store_true", help="고정 크기 WFLW 임시 파일 캐시 및 배치 색상 증강")
+    parser.add_argument("--augment", action="store_true", help="학습 시 실시간 좌표·이미지 증강")
+    parser.add_argument("--init-weights", type=Path, help="이 프로젝트에서 학습한 가중치로 초기화")
+    parser.add_argument("--heatmap-weight", type=float, default=0.0, help="가우시안 히트맵 보조 손실 가중치")
     parser.add_argument("--epochs", type=int, default=40, help="최대 에폭 수 (기본: 40)")
     parser.add_argument("--batch-size", type=int, default=64, help="배치 크기 (기본: 64)")
     parser.add_argument("--lr", type=float, default=1e-3, help="초기 학습률 (기본: 1e-3)")
@@ -191,4 +252,8 @@ if __name__ == "__main__":
         data_root=args.data_root,
         num_workers=args.num_workers,
         amp=not args.no_amp,
+        cache=args.cache,
+        init_weights=args.init_weights,
+        heatmap_weight=args.heatmap_weight,
+        augment=args.augment,
     )

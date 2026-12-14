@@ -3,6 +3,19 @@ import math
 import torch
 
 
+def heatmap_loss(logits, target, sigma=0.8):
+    """셀 중심과 정답 거리로 만든 가우시안 분포에 대한 교차 엔트로피."""
+    h, w = logits.shape[-2:]
+    def marginal(size, center):
+        axis = torch.arange(size, device=target.device) + 0.5
+        return torch.softmax(-0.5 * ((axis - center[..., None] * size) / sigma).square(), -1)
+
+    x = marginal(w, target[..., 0])
+    y = marginal(h, target[..., 1])
+    logp = logits.float().flatten(2).log_softmax(-1).view_as(logits)
+    return -((logp * x.unsqueeze(-2)).sum(-1) * y).sum(-1).mean()
+
+
 def wing_loss(pred, target, w=0.1, epsilon=0.02):
     """
     작은 오차 구간에서 로그 곡선으로 기울기를 유지하는 Wing Loss.

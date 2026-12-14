@@ -137,6 +137,7 @@ def main(
     data_root=DATA_ROOT,
     num_workers=1,
     amp=True,
+    cache_side=0,
 ):
     if num_workers < 0:
         raise ValueError("--num-workers는 0 이상이어야 합니다.")
@@ -151,6 +152,11 @@ def main(
     options = dict(batch_size=batch_size, data_root=data_root, pin_memory=cuda)
     train_loader, train_count = build_dataloader("train", num_workers=num_workers, **options)
     val_loader, val_count = build_dataloader("val", num_workers=0, **options)
+    if cache_side:
+        if cache_side < 256 or train_loader.num_workers:
+            raise ValueError("캐시는 256 이상, 프로세스 방식은 --num-workers 0으로 실행하세요.")
+        train_loader.dataset.cache_images(cache_side, num_workers)
+        val_loader.dataset.cache_images(cache_side, num_workers)
     print(f"학습 샘플: {train_count}장 / 검증 샘플: {val_count}장")
     print(
         f"하이퍼파라미터: epochs={epochs}, batch_size={batch_size}, lr={learning_rate}, "
@@ -159,6 +165,8 @@ def main(
     )
 
     model = create_face_detector(dropout=dropout).to(device)
+    if cuda:
+        model.to(memory_format=torch.channels_last)
     param_count = sum(p.numel() for p in model.parameters())
     print(f"모델 파라미터 수: {param_count:,}")
 
@@ -203,6 +211,7 @@ def main(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--cache-side", type=int, default=0, help="학습용 임시 파일 캐시의 긴 변(px), 0은 사용 안 함")
     parser.add_argument("--epochs", type=int, default=60, help="최대 에폭 수 (기본: 60)")
     parser.add_argument("--batch-size", type=int, default=32, help="배치 크기 (기본: 32)")
     parser.add_argument("--lr", type=float, default=1e-3, help="초기 학습률 (기본: 1e-3)")
@@ -229,4 +238,5 @@ if __name__ == "__main__":
         data_root=args.data_root,
         num_workers=args.num_workers,
         amp=not args.no_amp,
+        cache_side=args.cache_side,
     )

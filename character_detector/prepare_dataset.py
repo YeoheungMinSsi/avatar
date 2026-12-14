@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from torch.utils.data import Dataset
 
 if "." in __package__:
@@ -21,19 +21,21 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = ROOT / "Data" / "CharacterFace"
+TRAIN_SIZE = 384
+STRIDES = (4, 8, 16)
 
 
-@lru_cache(maxsize=5600)
-def read_image(path):
+# 384px RGB 기준 프로세스당 약 27MiB로 제한한다. 학습/검증이 캐시를 공유한다.
+@lru_cache(maxsize=64)
+def read_image(path, side=INPUT_SIZE):
     with Image.open(path) as image:
         size = image.size
-        image, sx, sy, px, py = letterbox_image(image.convert("RGB"))
+        image, sx, sy, px, py = letterbox_image(image.convert("RGB"), side)
     return np.asarray(image), size, (sx, sy, px, py)
 
 
-def grid_targets(boxes):
+def grid_targets(boxes, g=GRID_SIZE):
     # 각 중심 근처의 격자에 [존재, dx, dy, w, h]를 할당한다.
-    g = GRID_SIZE
     target = np.zeros((5, g, g), dtype=np.float32)
     distance = np.full((g, g), np.inf)
     for x, y, w, h in boxes:
@@ -50,24 +52,78 @@ def grid_targets(boxes):
 
 def scale_jitter(image, boxes):
     """이미지와 정답을 함께 확대·축소하고 경계에 조금만 남은 얼굴은 제외한다."""
-    side = random.randint(160, 384)
-    offset = side - INPUT_SIZE
+    resolution = image.shape[0]
+    side = random.randint(resolution*5//8, resolution*3//2)
+    offset = side - resolution
     left, top = [random.randint(min(0, offset), max(0, offset)) for _ in range(2)]
-    canvas = Image.new("RGB", (INPUT_SIZE, INPUT_SIZE), (114, 114, 114))
+    canvas = Image.new("RGB", (resolution, resolution), (114, 114, 114))
     canvas.paste(Image.fromarray(image).resize((side, side), Image.Resampling.BILINEAR), (-left, -top))
     centers = boxes[:, :2] * side - np.array([left, top], dtype=np.float32)
     sizes = boxes[:, 2:] * side
-    lo = np.clip(centers - sizes/2, 0, INPUT_SIZE)
-    hi = np.clip(centers + sizes/2, 0, INPUT_SIZE)
+    lo = np.clip(centers - sizes/2, 0, resolution)
+    hi = np.clip(centers + sizes/2, 0, resolution)
     keep = ((hi-lo).prod(1) >= 0.5 * sizes.prod(1)) & ((hi-lo).min(1) >= 3)
     if len(boxes) and not keep.any():
         return image, boxes
-    transformed = np.concatenate(((lo+hi)/2, hi-lo), axis=1) / INPUT_SIZE
+    transformed = np.concatenate(((lo+hi)/2, hi-lo), axis=1) / resolution
     return np.asarray(canvas), transformed[keep]
 
 
+def line_art(image):
+    """주변보다 어두운 획을 남겨 흰 배경의 연필 선화를 근사한다."""
+    gray = ImageOps.grayscale(image)
+    background = gray.filter(ImageFilter.GaussianBlur(2))
+    ratio = np.asarray(gray, dtype=np.float32) / np.maximum(np.asarray(background), 1)
+    sketch = np.clip(255 * ratio, 0, 255).astype(np.uint8)
+    return Image.fromarray(sketch).convert("RGB")
+
+
+def add_noise(pixels, rng):
+    """RGB에 동일한 가우시안 노이즈를 더하되 전체 실수 이미지 복사를 피한다."""
+    height, width, _ = pixels.shape
+    output = np.empty_like(pixels)
+    # 384px에서 두 float32 버퍼의 합은 최대 96KiB다.
+    rows = min(32, height)
+    noise = np.empty((rows, width), dtype=np.float32)
+    channel = np.empty_like(noise)
+    for top in range(0, height, rows):
+        block = pixels[top:top + rows]
+        jitter = noise[:len(block)]
+        work = channel[:len(block)]
+        rng.standard_normal(dtype=np.float32, out=jitter)
+        jitter *= 5
+        for c in range(3):
+            np.add(block[..., c], jitter, out=work)
+            np.clip(work, 0, 255, out=work)
+            output[top:top + rows, :, c] = work
+    return output
+
+
+def augment_style(image):
+    # 원본 캐시와 얼굴 좌표를 변경하지 않는다.
+    style = random.random()
+    contrast, blur, noise = (random.random() for _ in range(3))
+    if style >= 0.4 and contrast >= 0.3 and blur >= 0.1 and noise >= 0.1:
+        return image
+    result = Image.fromarray(image)
+    if style < 0.1:
+        result = line_art(result)
+    elif style < 0.4:
+        result = ImageOps.grayscale(result).convert("RGB")
+    if contrast < 0.3:
+        result = ImageEnhance.Contrast(result).enhance(random.uniform(0.55, 1.45))
+    if blur < 0.1:
+        result = result.filter(ImageFilter.GaussianBlur(random.uniform(0.3, 0.9)))
+    pixels = np.asarray(result)
+    if noise < 0.1:
+        rng = np.random.default_rng(random.getrandbits(64))
+        pixels = add_noise(pixels, rng)
+    return pixels
+
+
 class CharacterFaces(Dataset):
-    def __init__(self, root=DATA_ROOT, split="train", augment=False, scale_augment=False):
+    def __init__(self, root=DATA_ROOT, split="train", augment=False, scale_augment=False,
+                 pyramid=False, mosaic=0.0, style_augment=False):
         folder = Path(root) / split
         data = json.loads((folder / "_annotations.coco.json").read_bytes())
         faces = {c["id"] for c in data["categories"] if c["name"] == "face"}
@@ -80,35 +136,68 @@ class CharacterFaces(Dataset):
         self.items = [(folder / im["file_name"], labels[im["id"]]) for im in data["images"]]
         self.augment = augment
         self.scale_augment = scale_augment
+        self.style_augment = style_augment and augment and split == "train"
+        self.pyramid = pyramid
+        self.mosaic = mosaic
+        self.side = TRAIN_SIZE if pyramid else INPUT_SIZE
 
     def __len__(self):
         return len(self.items)
 
     def sample(self, index):
         path, labels = self.items[index]
-        image, (width, height), (sx, sy, px, py) = read_image(path)
+        image, (width, height), (sx, sy, px, py) = read_image(path, self.side)
         boxes = []
         for x, y, w, h in labels:
             x1, y1 = max(x, 0), max(y, 0)
             x2, y2 = min(width, x+w), min(height, y+h)
             if x2 > x1 and y2 > y1:
                 boxes.append(((x1+x2)*sx/2+px, (y1+y2)*sy/2+py, (x2-x1)*sx, (y2-y1)*sy))
-        boxes = np.asarray(boxes, dtype=np.float32).reshape(-1, 4) / INPUT_SIZE
+        boxes = np.asarray(boxes, dtype=np.float32).reshape(-1, 4) / self.side
         if self.augment and self.scale_augment and random.random() < 0.65:
             image, boxes = scale_jitter(image, boxes)
+        if self.style_augment:
+            image = augment_style(image)
         if self.augment and random.random() < 0.5:
             image = image[:, ::-1]
             boxes[:, 0] = 1 - boxes[:, 0]
         return torch.from_numpy(image.copy()).permute(2, 0, 1), boxes
 
+    def mosaic_sample(self, index):
+        half = self.side // 2
+        canvas = torch.empty((3, self.side, self.side), dtype=torch.uint8)
+        targets = []
+        for slot, idx in enumerate([index] + random.choices(range(len(self)), k=3)):
+            image, boxes = self.sample(idx)
+            row, col = divmod(slot, 2)
+            tile = image.reshape(3, half, 2, half, 2).float().mean((2, 4)).byte()
+            canvas[:, row*half:(row+1)*half, col*half:(col+1)*half] = tile
+            boxes[:, :2] += [col, row]
+            targets.append(boxes / 2)
+        return canvas, np.concatenate(targets)
+
     def __getitem__(self, index):
-        image, boxes = self.sample(index)
+        if self.augment and self.mosaic and random.random() < self.mosaic:
+            image, boxes = self.mosaic_sample(index)
+        else:
+            image, boxes = self.sample(index)
+        if self.pyramid:
+            return image, pyramid_targets(boxes, self.side)
         return image, grid_targets(boxes)
 
 
-def build_loader(root, split, batch_size, workers, cuda, scale_augment=False):
-    dataset = CharacterFaces(root, split, augment=split == "train", scale_augment=scale_augment)
-    return TrainingLoader(dataset, batch_size=batch_size, shuffle=dataset.augment,
+def pyramid_targets(boxes, side):
+    # 경계 부근의 얼굴은 두 헤드가 함께 학습하도록 구간을 겹친다.
+    size = np.sqrt(boxes[:, 2:].prod(axis=1)) * side
+    masks = (size <= 32, (size >= 12) & (size <= 100), size >= 48)
+    return tuple(grid_targets(boxes[mask], side//stride) for mask, stride in zip(masks, STRIDES))
+
+
+def build_loader(root, split, batch_size, workers, cuda, scale_augment=False, pyramid=False,
+                 mosaic=0.0, style_augment=False, *, augment=True):
+    dataset = CharacterFaces(root, split, augment=augment and split == "train", scale_augment=scale_augment,
+                             pyramid=pyramid, mosaic=mosaic, style_augment=style_augment)
+    return TrainingLoader(dataset, batch_size=batch_size, shuffle=split == "train",
                           num_workers=workers, pin_memory=cuda)
 
 

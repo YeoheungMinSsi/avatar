@@ -13,6 +13,8 @@ PAD_COLOR = 114
 
 
 def get_device():
+    if torch.cuda.is_available():
+        return torch.device("cuda")
     if torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
@@ -103,7 +105,7 @@ def main(weights_path=None, camera_index=0, threshold=0.45, smooth=0.6, flip=Tru
     camera = cv2.VideoCapture(camera_index)
     if not camera.isOpened():
         camera.release()
-        raise RuntimeError("카메라를 열 수 없습니다. 연결과 macOS 카메라 권한을 확인하세요.")
+        raise RuntimeError("카메라를 열 수 없습니다. 연결과 운영체제의 카메라 권한을 확인하세요.")
 
     smooth_box = None
     prev_t = time.time()

@@ -10,7 +10,6 @@ __pycache__/
 
 # Model weights, local datasets and OS files
 Data/
-results/character_detector/
 *.pt.tmp
 *.pt
 *.pth
@@ -18,5 +17,34 @@ results/character_detector/
 *.onnx
 .DS_Store
 
-# md
-AGENTS.md
+# Local settings, credentials and runtime files
+.idea/
+.vscode/
+.envrc
+.secrets/
+secrets.json
+credentials.json
+*.key
+*.p12
+*.pfx
+*.log
+*.tmp
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
+Thumbs.db
+desktop.ini
+
+# Training artifacts and local recordings
+pt/
+results/
+runs/
+wandb/
+*.safetensors
+*.mp4
+*.mov
+*.avi
+*.webm
+*.mkv

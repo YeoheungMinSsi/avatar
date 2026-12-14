@@ -3,9 +3,39 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 import sys
+import tempfile
+
+import numpy as np
+from PIL import Image
 
 import torch
 from torch.utils.data import DataLoader
+
+
+class ImageCache:
+    """임시 파일에 RGB를 연속 저장해 Windows 커밋 메모리를 소진하지 않는다."""
+    def __init__(self, paths, side, workers):
+        def read(path):
+            with Image.open(path) as image:
+                size = image.size
+                image.thumbnail((side, side), Image.Resampling.BILINEAR)
+                return image.convert("RGB"), size
+
+        self.file = tempfile.TemporaryFile()
+        self.offsets = {}
+        paths = iter(dict.fromkeys(paths))
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            while chunk := list(islice(paths, 64)):
+                for path, (rgb, size) in zip(chunk, pool.map(read, chunk)):
+                    self.offsets[path] = (self.file.tell(), rgb.size, size)
+                    self.file.write(rgb.tobytes())
+        self.file.flush()
+        self.data = np.memmap(self.file, mode="r", dtype=np.uint8)
+
+    def __getitem__(self, path):
+        offset, (w, h), size = self.offsets[path]
+        pixels = self.data[offset:offset + w * h * 3].reshape(h, w, 3)
+        return Image.fromarray(pixels), size
 
 
 class TrainingLoader(DataLoader):

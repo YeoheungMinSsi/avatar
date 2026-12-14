@@ -65,11 +65,14 @@ class FaceLandmarkNet(nn.Module):
         self.register_buffer("grid_x", grid_x.contiguous().view(1, 1, HEATMAP_SIZE, HEATMAP_SIZE))
         self.register_buffer("grid_y", grid_y.contiguous().view(1, 1, HEATMAP_SIZE, HEATMAP_SIZE))
 
-    def forward(self, x):
+    def forward(self, x, *, return_logits=False, return_features=False):
         f1 = self.s1(x)
         f2 = self.s2(f1)  # (B, 64, 28, 28)
         f3 = self.s3(f2)  # (B, 128, 14, 14)
         f4 = self.s4(f3)  # (B, 192, 7, 7)
+        if return_features:
+            # 7×7 출력을 2×2로 축소. MPS에서도 동일한 고정 커널을 사용한다.
+            return F.avg_pool2d(f4, kernel_size=4, stride=3).flatten(1)
 
         up4 = F.interpolate(f4, size=f3.shape[-2:], mode="nearest")
         p14 = self.fuse14(torch.cat([f3, up4], dim=1))
@@ -83,7 +86,8 @@ class FaceLandmarkNet(nn.Module):
 
         pred_x = (probs * self.grid_x).sum(dim=(2, 3))
         pred_y = (probs * self.grid_y).sum(dim=(2, 3))
-        return torch.stack([pred_x, pred_y], dim=-1)  # (B, 98, 2)
+        points = torch.stack([pred_x, pred_y], dim=-1)  # (B, 98, 2)
+        return (points, logits) if return_logits else points
 
 
 def create_landmark_model(num_landmarks=NUM_LANDMARKS, dropout=0.15):
