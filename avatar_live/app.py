@@ -19,6 +19,7 @@ PAPER, INK, MUTED = "#f1f4f8", "#17273b", "#526579"
 STAGE, MINT, GREEN = "#162337", "#71e7cf", "#00695e"
 FONT = "Apple SD Gothic Neo" if sys.platform == "darwin" else "Malgun Gothic"
 VIEWS = {"points": "얼굴 탐지", "swap": "캐릭터 합성", "avatar": "캐릭터만"}
+ANALYZING = "캐릭터의 얼굴과 눈·입을 분석하고 있어요"
 
 
 def ask_box(parent, path):
@@ -113,7 +114,8 @@ class AvatarApp:
         styles(root)
         self.session = LiveSession()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="avatar")
-        self.running = self.busy = self.closed = False
+        self.loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="character")
+        self.running = self.busy = self.loading = self.closed = False
         self.revision = 0
         self.view = "points"
         self.portrait = None
@@ -187,15 +189,18 @@ class AvatarApp:
         self.canvas.bind("<Configure>", lambda _: self._idle() if not self.running else None)
 
     def _controls(self):
-        for button in (self.pick, self.example, self.box_option, self.start):
-            button.state(["disabled" if self.busy else "!disabled"])
-        self.camera.configure(state="disabled" if self.running or self.busy else "readonly")
+        locked = self.busy or self.loading
+        for button in (self.pick, self.example, self.box_option):
+            button.state(["disabled" if locked else "!disabled"])
+        self.camera.configure(state="disabled" if self.running or locked else "readonly")
+        # 이미지 분석 중에도 이미 열린 카메라는 독립적으로 중지할 수 있다.
+        self.start.state(["disabled" if self.busy or (self.loading and not self.running) else "!disabled"])
         self.start.configure(text="웹캠 중지" if self.running else "웹캠 시작",
                              style="Stop.TButton" if self.running else "Accent.TButton")
-        self.calibrate.state(["!disabled" if self.running and not self.busy else "disabled"])
+        self.calibrate.state(["!disabled" if self.running and not locked else "disabled"])
         self.slider.state(["!disabled" if self.view == "swap" else "disabled"])
         for mode, button in self.tabs.items():
-            enabled = self.running and not self.busy and (mode == "points" or self.portrait is not None)
+            enabled = self.running and not locked and (mode == "points" or self.portrait is not None)
             button.state(["!disabled" if enabled else "disabled", "selected" if mode == self.view else "!selected"])
 
     def _idle(self):
@@ -223,12 +228,12 @@ class AvatarApp:
         canvas.create_image(cx, cy-34, image=self.photo)
         canvas.create_text(cx, cy+size//2+26, text=text, fill="white", font=(FONT, -20, "bold"))
         canvas.create_text(cx, cy+size//2+56, text=hint, fill="#b6cadb", font=(FONT, -14))
-        if not self.busy:
+        if not self.busy and not self.loading:
             self.status.configure(text="웹캠이 꺼져 있습니다" if self.portrait else "이미지 없이 웹캠으로 얼굴 탐지부터 시작해도 됩니다")
 
-    def _submit(self, work, done, failed):
+    def _submit(self, work, done, failed, *, executor=None):
         # 한 번에 한 프레임만 요청한다. UI를 기다리는 동안 영상이 쌓이지 않는다.
-        future = self.worker.submit(work)
+        future = (executor or self.worker).submit(work)
 
         def poll():
             if self.closed:
@@ -244,29 +249,42 @@ class AvatarApp:
 
         self.root.after(5, poll)
 
-    def _operation(self, label, work, done):
+    def _operation(self, label, work, done, *, character=False):
         self.revision += 1
-        self.busy = True
+        if character:
+            self.loading = True
+        else:
+            self.busy = True
         self._controls()
         self.status.configure(text=label)
 
         def finish(error=None):
-            self.busy = False
-            self._controls()
-            if error:
-                messagebox.showerror("Avatar Live", str(error), parent=self.root)
-            if self.closed:
-                return
-            if self.running:
-                self._next()
+            if character:
+                self.loading = False
             else:
-                self._idle()
+                self.busy = False
+            self._controls()
+            if not self.busy:
+                if self.loading:
+                    self.status.configure(text=ANALYZING)
+                elif self.running:
+                    self._next()
+                else:
+                    self._idle()
+            if error is not None:
+                messagebox.showerror("Avatar Live", str(error), parent=self.root)
 
         def complete(result):
             done(result)
             finish()
 
-        self._submit(work, complete, finish)
+        if character:
+            def install(prepared):
+                self._submit(lambda: self.session.install(prepared), complete, finish)
+
+            self._submit(work, install, finish, executor=self.loader)
+        else:
+            self._submit(work, complete, finish)
 
     def choose(self):
         name = filedialog.askopenfilename(parent=self.root, title="캐릭터 이미지 선택",
@@ -295,14 +313,14 @@ class AvatarApp:
 
         def load_character():
             try:
-                return self.session.load(path, box)
+                return self.session.prepare_character(path, box)
             except ValueError as exc:
                 if box is None and path is not None:
                     raise ValueError("캐릭터를 준비하지 못했습니다. ‘이미지에서 얼굴 직접 지정’을 체크한 뒤 "
                                      "다시 선택해 주세요.\n\n"+str(exc)) from exc
                 raise
 
-        self._operation("캐릭터의 얼굴과 눈·입을 분석하고 있어요", load_character, ready)
+        self._operation(ANALYZING, load_character, ready, character=True)
 
     def toggle_camera(self):
         if self.running:
@@ -324,8 +342,9 @@ class AvatarApp:
         self.running = False
         self.canvas.delete("all")
         self.photo = None
-        self.device.configure(text="카메라 꺼짐")
-        self._operation("웹캠 연결을 해제하고 있어요", self.session.stop, lambda _: None)
+        self.device.configure(text="카메라 중지 중")
+        self._operation("웹캠 연결을 해제하고 있어요", self.session.stop,
+                        lambda _: self.device.configure(text="카메라 꺼짐"))
         if error:
             messagebox.showerror("웹캠을 중지했습니다", str(error), parent=self.root)
 
@@ -366,6 +385,8 @@ class AvatarApp:
         if self.closed:
             return
         self.closed = True
+        self.session.request_close()
+        self.loader.shutdown(wait=False, cancel_futures=True)
         self.worker.submit(self.session.stop)
         self.worker.shutdown(wait=False)
         self.root.destroy()

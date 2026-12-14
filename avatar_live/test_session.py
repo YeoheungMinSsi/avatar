@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from . import __main__ as live
-from . import tracking
+from . import session, tracking
 from .composite import searching_frame
 from .expression_demo import landmarks
 from .render import Avatar
@@ -78,6 +78,34 @@ class LiveSessionTests(unittest.TestCase):
             self.session.start(3)
         self.assertIsNone(self.session.cap)
         self.camera.release.assert_called_once()
+
+    def test_status_depends_on_frame_actually_shown(self):
+        self.load_sample()
+        self.session.start(0)
+        with patch.object(session, "time") as clock:
+            clock.perf_counter.side_effect = [i/30 for i in range(7)]
+            self.session.frame("points", 1.)
+            self.tracker.detect.return_value = None, 0.
+            blurred, status = self.session.frame("swap", 1.)
+            self.assertTrue(self.session.motion.holding)
+            self.assertFalse(self.session.output.held)
+            self.assertIn("화면 흐림", status)
+            expected = cv2.cvtColor(searching_frame(cv2.flip(self.frame, 1)), cv2.COLOR_BGR2RGB)
+            np.testing.assert_array_equal(np.asarray(blurred), expected)
+            self.tracker.detect.return_value = landmarks(0), .99
+            prior, _ = self.session.frame("swap", 1.)
+            self.tracker.detect.return_value = None, 0.
+            held, status = self.session.frame("swap", 1.)
+            self.assertTrue(self.session.output.held)
+            self.assertIn("직전 모습", status)
+            np.testing.assert_array_equal(np.asarray(held), np.asarray(prior))
+            self.camera.read.return_value = True, self.frame[::2, ::2]
+            _, status = self.session.frame("swap", 1.)
+            self.assertIn("화면 흐림", status)
+            _, status = self.session.frame("avatar", 1.)
+            self.assertIn("직전 표정", status)
+            _, status = self.session.frame("points", 1.)
+            self.assertNotIn("유지", status)
 
     def test_stop_and_restart(self):
         self.session.start(0)

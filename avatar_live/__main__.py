@@ -207,12 +207,12 @@ def change_character(args, current):
     return current
 
 
-def status_bar(image, motion):
-    if motion.holding:
+def status_bar(image, motion, output):
+    if output.held:
         return image
     if motion.limited:
         text = "Turn toward camera"
-    elif motion.lost:
+    elif motion.lost or output.last is None:
         text = "Looking for a face"
     elif motion.neutral is None:
         text = f"Look forward, relax   {len(motion.samples)}/{motion.calibration}"
@@ -314,7 +314,7 @@ def run(args):
             count += 1
             if not args.no_gui:
                 if view == "swap":
-                    display = status_bar(composite, motion)
+                    display = status_bar(composite, motion, stable)
                 elif view == "debug":
                     display = dashboard(frame, points, result, motion, score, fps, tracker.device)
                 else:

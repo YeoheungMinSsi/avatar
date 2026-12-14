@@ -64,9 +64,11 @@ class StableOutput:
 
     def reset(self):
         self.last = None
+        self.held = False
 
     def apply(self, swap, frame, motion, dt):
-        if motion.holding and self.last is not None and self.last.shape == frame.shape:
+        self.held = motion.holding and self.last is not None and self.last.shape == frame.shape
+        if self.held:
             return self.last
         result = swap.apply(frame, motion.placement, motion.current, dt)
         self.last = result if motion.placement is not None and swap.last is not None else None

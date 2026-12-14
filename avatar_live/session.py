@@ -1,6 +1,7 @@
-"""데스크톱의 한 작업 스레드가 카메라와 추론 모델을 소유한다."""
+"""카메라와 프레임 처리는 한 스레드에서, 캐릭터 준비는 별도로 수행한다."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 
 import cv2
@@ -26,9 +27,14 @@ def show_landmarks(frame, points):
     return out
 
 
-def tracking_status(motion, view):
-    if motion.holding and view != "points":
+def tracking_status(motion, view, output):
+    if view == "swap" and output.held:
         return "잠시 추적이 끊겨 직전 모습을 유지하고 있어요"
+    if view == "swap" and output.last is None:
+        hint = "고개를 정면으로 돌려 주세요" if motion.limited else "얼굴을 화면 가운데에 맞춰 주세요"
+        return f"화면 흐림 · {hint}"
+    if view == "avatar" and motion.holding:
+        return "잠시 추적이 끊겨 직전 표정을 유지하고 있어요"
     if motion.limited:
         return "고개를 정면으로 돌려 주세요"
     if motion.lost:
@@ -44,9 +50,11 @@ class LiveSession:
         self.motion = Motion()
         self.output = StableOutput()
         self.previous = None
+        self._closing = Event()
 
-    def load(self, path, box=None):
-        """선택한 파일 또는 내장 예제를 준비하고 성공한 경우에만 교체한다."""
+    @staticmethod
+    def prepare_character(path, box=None):
+        """카메라와 현재 캐릭터에 접근하지 않고 새 이미지의 분석을 끝낸다."""
         from . import __main__ as live
 
         with TemporaryDirectory(prefix="avatar-") as tmp:
@@ -61,19 +69,37 @@ class LiveSession:
                 raise ValueError("캐릭터 얼굴을 찾지 못했습니다.")
             swap = live.make_composite(avatar, args.face_scale, args.smooth)
             portrait = Image.fromarray(avatar.rgb.copy())
-        self.swap = swap
+        return swap, portrait
+
+    def install(self, prepared):
+        """카메라 작업과 직렬로 실행해 한 프레임 안에서 캐릭터가 섞이지 않게 한다."""
+        self.swap, portrait = prepared
         self.output.reset()
         self.previous = None
         return portrait
 
+    def load(self, path, box=None):
+        return self.install(self.prepare_character(path, box))
+
+    def request_close(self):
+        # GUI 스레드는 종료 의도만 전달한다. 장치 해제는 카메라 스레드에서 한다.
+        self._closing.set()
+
     def start(self, index):
+        if self._closing.is_set():
+            return
         from .tracking import Tracker
 
         self.stop()
         if self.tracker is None:
             self.tracker = Tracker()
+        if self._closing.is_set():
+            return
         self.cap = cv2.VideoCapture(index)
         try:
+            if self._closing.is_set():
+                self.stop()
+                return
             if not self.cap.isOpened():
                 raise RuntimeError(f"카메라 {index}번을 열 수 없습니다. 번호와 권한, 다른 앱의 사용 여부를 확인하세요.")
             self.reset()
@@ -123,4 +149,4 @@ class LiveSession:
                 result = cv2.cvtColor(self.swap.avatar.render(command), cv2.COLOR_RGB2BGR)
         else:
             raise ValueError("지원하지 않는 화면입니다.")
-        return Image.fromarray(cv2.cvtColor(result, cv2.COLOR_BGR2RGB)), tracking_status(self.motion, view)
+        return Image.fromarray(cv2.cvtColor(result, cv2.COLOR_BGR2RGB)), tracking_status(self.motion, view, self.output)
