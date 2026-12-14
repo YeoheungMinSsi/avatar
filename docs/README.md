@@ -19,5 +19,13 @@
 - [7단계 · 조건부 GAN 효과 비교](changes/2026-12-14_expression_gan.md)
 - [8단계 · 경량화와 웹캠 합성 연결](changes/2026-12-14_expression_runtime.md)
 - [9단계 · 치아 분류와 입술에 따른 노출](changes/2026-12-14_teeth_motion.md)
+- [10단계 · 얼굴 추적과 짧은 누락 처리](changes/2026-12-14_tracking_hold.md)
+- [11단계 · 일반 등급 상어 이빨 자료 검수](changes/2026-12-14_shark_collection.md)
+- [12단계 · 표정 미세 떨림과 반응 속도](changes/2026-12-14_adaptive_motion.md)
+- [13단계 · 큰 회전에서 얼굴 변형 중지](changes/2026-12-14_pose_guard.md)
 
 12월 10일부터 12일까지의 이전 기록은 [changes 폴더](changes/)에 보존했습니다.
+
+## 후속 작업 메모
+
+- **모델 추가 경량화는 추후 진행합니다.** 8단계의 기존 모델과 가중치를 유지했습니다. 실제 웹캠에서 지연 시간과 메모리 사용량을 먼저 측정하고, 표정 품질과 비교한 뒤 경량화 범위를 정합니다.

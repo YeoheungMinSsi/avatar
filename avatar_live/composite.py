@@ -49,6 +49,30 @@ def searching_frame(frame):
     return cv2.resize(cv2.GaussianBlur(small, (5, 5), 1.2), (w, h), interpolation=cv2.INTER_LINEAR)
 
 
+def placement_keep(smooth, dt, displacement, release):
+    """한 프레임의 작은 위치 흔들림은 줄이고 큰 이동은 지연 없이 따라간다."""
+    frames = max(.125, 30*dt)
+    speed = displacement/frames
+    rate = .35+.65*min(1., speed/.016)
+    return smooth**(frames*rate)*max(0., 1-displacement/release)
+
+
+class StableOutput:
+    """짧은 누락은 이미 합성한 프레임으로 덮고, 만료되면 기존 흐림 처리를 사용한다."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.last = None
+
+    def apply(self, swap, frame, motion, dt):
+        if motion.holding and self.last is not None and self.last.shape == frame.shape:
+            return self.last
+        result = swap.apply(frame, motion.placement, motion.current, dt)
+        self.last = result if motion.placement is not None and swap.last is not None else None
+        return result
+
+
 class FaceComposite:
     def __init__(self, avatar, scale=1.06, smooth=.55):
         self.avatar = avatar
@@ -66,7 +90,7 @@ class FaceComposite:
         if self.last is not None:
             width = max(1., np.linalg.norm(points[32]-points[0]))
             displacement = np.median(np.linalg.norm(points[:33]-self.last[:33], axis=1))/width
-            keep = self.smooth**max(.125, 30*dt) * max(0., 1-displacement/.065)
+            keep = placement_keep(self.smooth, dt, displacement, .065)
             points = points + keep*(self.last-points)
         self.last = points
         return points
@@ -94,6 +118,7 @@ class FaceComposite:
         levels = dest[0]
         height, width = frame.shape[:2]
         if levels[-1]-levels[0] > 3*max(height, width):
+            self.reset()
             return searching_frame(frame)
         # 1차원 단면을 만들고, 카메라 픽셀을 얼굴 좌표로 역투영해 회전 시 빈틈을 피한다.
         start = math.floor(levels[0])-1
@@ -109,6 +134,7 @@ class FaceComposite:
         x0, y0 = np.maximum(0, np.floor(corners.min(0)).astype(int)-pad)
         x1, y1 = np.minimum([width, height], np.ceil(corners.max(0)).astype(int)+pad)
         if x1 <= x0 or y1 <= y0:
+            self.reset()
             return searching_frame(frame)
         # 큰 얼굴도 좌표 변환은 작은 격자에서 구한다. 색은 원래 해상도로 한 번만 샘플링한다.
         w, h = int(x1-x0), int(y1-y0)
@@ -129,6 +155,7 @@ class FaceComposite:
         left, mid, right = lookup(dst)
         valid &= (u >= left) & (u <= right)
         if not valid.any():
+            self.reset()
             return searching_frame(frame)
         du = u-mid
         ratio = du/np.maximum(1., np.where(du < 0, mid-left, right-mid))
@@ -144,6 +171,9 @@ class FaceComposite:
             map_x, map_y, weight = (cv2.resize(channel, (w, h)) for channel in (map_x, map_y, weight))
         alpha = cv2.remap(self.avatar.alpha, map_x, map_y, cv2.INTER_LINEAR)
         weight *= alpha.astype(np.float32)/255
+        if not weight.any():
+            self.reset()
+            return searching_frame(frame)
         rgb = self.avatar.render(expression, posed=False)
         pixels = cv2.remap(rgb, map_x, map_y, cv2.INTER_LINEAR)
         out = frame.copy()

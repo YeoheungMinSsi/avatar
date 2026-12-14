@@ -4,7 +4,7 @@ import math
 import cv2
 import numpy as np
 
-from .composite import searching_frame
+from .composite import placement_keep, searching_frame
 from .depth import DepthLayers
 
 
@@ -198,7 +198,9 @@ class HeadComposite:
             delta = self.last-state
             delta[3] = (delta[3]+math.pi)%(2*math.pi)-math.pi
             speed = np.linalg.norm(delta[:2])/width
-            keep = self.smooth**max(.125, 30*dt)*max(0., 1-speed/.12)
+            # 머리 크기·기울기만 달라지는 동작도 빠르게 따라간다.
+            change = max(speed, abs(delta[2])/max(scale, 1e-6), abs(delta[3])*.5)
+            keep = placement_keep(self.smooth, dt, change, .12)
             state += keep*delta
             if speed < .4:
                 displacement = (state[0]-self.last[0])/width
@@ -232,6 +234,9 @@ class HeadComposite:
         output_size = int(x1-x0), int(y1-y0)
         src = cv2.warpAffine(color, matrix, output_size)
         alpha = cv2.warpAffine(mask, matrix, output_size)
+        if not alpha.any():
+            self.reset()
+            return searching_frame(frame)
         out = frame.copy()
         if self.background is not None and self.background.shape == out.shape:
             _clean_background(out, self.background, (cx, cy), angle, float(scale*self.rig.width/self.scale))

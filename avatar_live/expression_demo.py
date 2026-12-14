@@ -7,7 +7,7 @@ FRAME_SIZE = (640, 480)
 DURATION = 12
 
 
-def landmarks(t):
+def landmarks(t, *, angles=None):
     """3D 얼굴의 표정만 바꾼 뒤 마지막 구간에서 좌우로 회전한다."""
     def pulse(center, radius):
         return .5+.5*np.cos(np.pi*min(1., abs(t-center)/radius))
@@ -38,6 +38,7 @@ def landmarks(t):
         p[start:start+count, 2] = 23.
     yaw = 25*pulse(8.5, 1.1)-28*pulse(10.5, 1.1)
     camera = np.array([[550., 0, 320], [0, 550., 240], [0, 0, 1.]])
-    rotation = np.deg2rad([11*pulse(10.4, .8), -yaw, 0])
+    yaw, pitch, roll = (yaw, 11*pulse(10.4, .8), 0) if angles is None else angles
+    rotation = np.deg2rad([pitch, -yaw, roll])
     xy, _ = cv2.projectPoints(p, rotation, np.array([0., 0., 450.]), camera, None)
     return xy.reshape(-1, 2)

@@ -1,2 +1,2 @@
-# Only needed for downloading and preparing the face dataset.
+# Only needed for downloading and preparing face or sharp-teeth data.
 pyarrow

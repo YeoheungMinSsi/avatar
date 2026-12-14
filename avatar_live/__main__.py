@@ -20,8 +20,8 @@ else:
     from character_expression.runtime import MODES, load_runtime
 
 from . import expression_demo
-from .motion import Motion, demo_expression
-from .composite import FaceComposite
+from .motion import DEFAULT_LIMITS, Motion, demo_expression
+from .composite import FaceComposite, StableOutput
 from .head import HeadComposite, HeadRig
 from .picker import choose_box, choose_image
 from .render import Avatar
@@ -48,6 +48,10 @@ def parse_args(argv=None):
     parser.add_argument("--human-landmark", type=Path)
     parser.add_argument("--threshold", type=float, default=.45, help="사람 얼굴 검출 기준")
     parser.add_argument("--smooth", type=float, default=.55, help="이전 프레임 유지 비율, 0이면 끔")
+    parser.add_argument("--no-adaptive", action="store_true", help="표정 속도에 따른 추가 떨림 보정 끄기")
+    parser.add_argument("--hold-ms", type=int, default=120, help="추적 누락 시 직전 합성 유지 시간. 0이면 즉시 흐림")
+    parser.add_argument("--pose-limits", nargs=3, type=float, default=DEFAULT_LIMITS,
+                        metavar=("YAW", "PITCH", "ROLL"), help="변형을 멈출 좌우·상하·기울기 각도")
     parser.add_argument("--calibration", type=int, default=15, help="무표정 기준을 잡는 프레임 수")
     parser.add_argument("--no-flip", action="store_true", help="웹캠 거울 모드 끄기")
     parser.add_argument("--no-refine", action="store_true", help="고해상도 눈·눈썹의 획 보정 끄기")
@@ -70,6 +74,8 @@ def parse_args(argv=None):
     parser.add_argument("--no-gui", action="store_true")
     parser.add_argument("--frames", type=int, help="최대 처리 프레임 수")
     args = parser.parse_args(argv)
+    if not 0 <= args.hold_ms <= 500 or not all(6 <= a <= 60 for a in args.pose_limits):
+        parser.error("유지 시간은 0~500ms, 회전 한계는 각 축 6~60도로 지정하세요.")
     args.demo = args.demo or args.demo_expressions
     if args.mesh_out and (args.no_mesh or args.mesh_out.exists()):
         parser.error("--mesh-out은 메시를 켠 상태에서 새 폴더를 지정하세요.")
@@ -165,7 +171,11 @@ def dashboard(frame, points, result, motion, score, fps, device):
     panel[:size, size:] = result
     e = motion.current
     status = "Tracking"
-    if motion.lost:
+    if motion.limited:
+        status = "Turn toward camera"
+    elif motion.holding:
+        status = "Holding"
+    elif motion.lost:
         status = "Face lost"
     elif motion.neutral is None:
         status = f"Look forward, relax  {len(motion.samples)}/{motion.calibration}"
@@ -198,7 +208,11 @@ def change_character(args, current):
 
 
 def status_bar(image, motion):
-    if motion.lost:
+    if motion.holding:
+        return image
+    if motion.limited:
+        text = "Turn toward camera"
+    elif motion.lost:
         text = "Looking for a face"
     elif motion.neutral is None:
         text = f"Look forward, relax   {len(motion.samples)}/{motion.calibration}"
@@ -223,8 +237,11 @@ def run(args):
     swap = None
     preview_rig = None
     target = args.output or args.composite_output
-    tracker = None if args.demo else Tracker(args.threshold, args.human_detector, args.human_landmark)
-    motion = Motion(args.calibration, args.smooth)
+    tracker = None if args.demo else Tracker(args.threshold, args.human_detector, args.human_landmark,
+                                             smooth=args.smooth, hold=args.hold_ms/1000.)
+    motion = Motion(args.calibration, args.smooth, adaptive=not args.no_adaptive,
+                    hold=args.hold_ms/1000., limits=args.pose_limits)
+    stable = StableOutput()
     cap = writer = None
     fps, rate = 0., 30.
     count = tracked = 0
@@ -267,13 +284,15 @@ def run(args):
                     frame = cv2.flip(frame, 1)
                 if swap is None:
                     swap = make_composite(avatar, args.face_scale, args.smooth, not args.no_hair_motion)
-                points, score = tracker.detect(frame)
                 dt = (1/rate if args.video or not count else min(.25, tick-previous))
+                points, score = tracker.detect(frame, dt)
                 command = motion.step(points, frame.shape[:2][::-1], dt)
                 tracked += int(not motion.lost)
             previous = tick
             if view == "swap" or args.composite_output:
-                composite = swap.apply(frame, points if not motion.lost else None, command, dt)
+                composite = stable.apply(swap, frame, motion, dt)
+            else:
+                stable.reset()
             if view != "swap" or args.output:
                 if avatar.head is not None:
                     if preview_rig is None or preview_rig.avatar is not avatar:
@@ -307,7 +326,9 @@ def run(args):
                     break
                 if not args.demo and key in (ord("c"), ord("C")):
                     motion.reset()
+                    tracker.box_filter.reset()
                     swap.reset()
+                    stable.reset()
                 elif not args.demo and key in (ord("h"), ord("H")):
                     view = "swap" if view == "avatar" else "avatar"
                 elif not args.demo and key in (ord("d"), ord("D")):
@@ -315,6 +336,7 @@ def run(args):
                 elif not args.demo and key in (ord("i"), ord("I")):
                     swap = change_character(args, swap)
                     avatar = swap.avatar
+                    stable.reset()
                 elif not args.video and isinstance(swap, HeadComposite) and key in (ord("b"), ord("B")):
                     if swap.background is not None:
                         swap.background = None

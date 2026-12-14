@@ -1,5 +1,5 @@
 """98점을 얼굴 크기에 무관한 표정과 기준 자세 대비 회전으로 변환한다."""
-from dataclasses import dataclass, astuple
+from dataclasses import dataclass, astuple, fields
 import math
 
 import cv2
@@ -177,10 +177,19 @@ def expression(now, neutral):
         cheek_l=cheeks[0], cheek_r=cheeks[1])
 
 
+DEFAULT_LIMITS = (35., 25., 35.)
+# 제어값마다 단위가 다르다. 각도는 도, 나머지는 정규화한 표정 강도다.
+_RANGE = np.array([{"yaw": 32., "pitch": 24., "roll": 32., "blink_l": .6, "blink_r": .6,
+                    "mouth": .75}.get(f.name, 1.) for f in fields(Expression)])
+
+
 class Motion:
-    def __init__(self, calibration=15, smooth=.55):
+    def __init__(self, calibration=15, smooth=.55, *, adaptive=True, hold=.12, limits=DEFAULT_LIMITS):
         self.calibration = calibration
         self.smooth = smooth
+        self.adaptive = adaptive
+        self.hold = hold
+        self.limits = np.asarray(limits, dtype=float)
         self.reset()
 
     def reset(self):
@@ -188,17 +197,76 @@ class Motion:
         self.neutral = None
         self.current = Expression()
         self.lost = 0.
+        self.limited = False
+        self.placement = None
+        self.last_safe = None
+        self._clear_velocity()
+
+    def _clear_velocity(self):
+        self.previous_target = None
+        self.velocity = np.zeros_like(_RANGE)
+        self.fast = np.zeros_like(_RANGE)
+
+    @property
+    def holding(self):
+        return 0 < self.lost < self.hold and self.last_safe is not None
+
+    def _response(self, old, new, dt):
+        # 작은 왕복 잡음은 부호가 상쇄되게 속도를 먼저 저역 통과시킨다.
+        # 의도적인 빠른 움직임은 기존 응답 속도로 돌아가 짧은 발음과 깜빡임을 놓치지 않는다.
+        dt = max(dt, 1/240)
+        factor = np.ones_like(new)
+        if self.adaptive and self.smooth and not self.lost:
+            prev = old if self.previous_target is None else self.previous_target
+            velocity = (new-prev)/(_RANGE*dt)
+            self.velocity += (1-math.exp(-dt*12))*(velocity-self.velocity)
+            self.previous_target = new.copy()
+            speed = np.maximum(abs(self.velocity)/3., abs(new-old)/(_RANGE*.2))
+            t = np.clip((speed-.15)/.85, 0., 1.)
+            # 동작 정점에서 속도가 0이 되어도 갑자기 제동하지 않는다.
+            self.fast = np.maximum(t*t*(3-2*t), self.fast*math.exp(-dt/.11))
+            factor = .23+.77*self.fast
+        factor[:2] *= 2
+        return 1-self.smooth**(30*dt*factor)
+
+    def _outside(self, values):
+        angles = values[8:11]
+        delta = angles if self.neutral is None else (angles-self.neutral[8:11]+180)%360-180
+        # 경계에서 매 프레임 잠금과 해제가 반복되지 않도록 복귀 시 5도 여유를 둔다.
+        margin = 5. if self.limited else 0.
+        return bool((np.abs(delta) >= self.limits-margin).any()
+                    or (np.abs(angles) >= np.array([60., 50., 60.])-margin).any())
 
     def step(self, points, frame_size, dt):
         values = measure(points, frame_size) if points is not None else None
+        self.placement = None
+        if values is None:
+            if self.lost+dt >= self.hold:
+                self.limited = False
+        else:
+            self.limited = self._outside(values)
+            if self.limited:
+                if self.neutral is not None and self.last_safe is not None:
+                    # 마지막 안전한 형태·크기·방향을 고정하고 눈 중심의 평행 이동만 허용한다.
+                    ids = [60, 64, 68, 72]
+                    shift = (np.asarray(points)[ids]-self.last_safe[ids]).mean(0)
+                    self.placement = self.last_safe+shift
+                    self.lost = 0.
+                    self._clear_velocity()
+                    return self.current
+                # 지나치게 돌아간 최초 프레임은 무표정 기준에 넣지 않는다.
+                values = None
         if values is None:
             self.lost += dt
-            if self.lost < .12:
+            if self.holding:
                 return self.current
             self.samples.clear()
+            self.last_safe = None
+            self._clear_velocity()
             target = Expression()
         else:
             self.lost = 0.
+            self.last_safe = self.placement = np.asarray(points, np.float64).copy()
             if self.neutral is None:
                 self.samples.append(values)
                 if len(self.samples) < self.calibration:
@@ -207,10 +275,8 @@ class Motion:
                 self.samples.clear()
             target = expression(values, self.neutral)
         # 30fps 기준 반응 속도를 유지하고 짧은 눈 깜빡임은 더 빠르게 반영한다.
-        a = 1 - self.smooth**(30*max(dt, 1/240))
         old, new = np.array(astuple(self.current)), np.array(astuple(target))
-        blend = np.full(len(new), a)
-        blend[:2] = 1-(1-a)**2
+        blend = self._response(old, new, dt)
         if not self.lost and min(target.blink_l, target.blink_r) > .65:
             blend[6:8] = 0.  # 눈을 감았을 때 마지막으로 신뢰한 시선을 유지한다.
         self.current = Expression(*(old + blend*(new-old)))
