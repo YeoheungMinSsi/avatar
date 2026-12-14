@@ -4,12 +4,14 @@ import json
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 
 if "." in __package__:
     from ..character_landmark import detect_image as landmarks
+    from ..character_image import on_gray, open_rgba
 else:
     from character_landmark import detect_image as landmarks
+    from character_image import on_gray, open_rgba
 
 from . import RESULTS, weights_path
 from .colors import colorize
@@ -21,11 +23,8 @@ from .teeth import ROWS, SAMPLES, analyze, estimate_count, mouth_ratio
 
 def open_source(path):
     """모델에는 회색 바탕의 RGB를 주고 저장용 원본의 투명도는 따로 보존한다."""
-    with Image.open(path) as source:
-        original = ImageOps.exif_transpose(source).convert("RGBA")
-    rgb = Image.new("RGB", original.size, (114, 114, 114))
-    rgb.paste(original, mask=original.getchannel("A"))
-    return rgb, np.asarray(original)
+    original = open_rgba(path)
+    return on_gray(original), np.asarray(original)
 
 
 def preview(rgb, regions):

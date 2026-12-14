@@ -11,6 +11,11 @@ try:
 except ImportError as exc:
     raise SystemExit("Tkinter와 Pillow가 필요합니다. 설치 방법은 README.md를 확인하세요.") from exc
 
+if "." in __package__:
+    from ..character_image import IMAGE_FILETYPES, open_rgb
+else:
+    from character_image import IMAGE_FILETYPES, open_rgb
+
 from .sample import sample_rgb
 from .session import LiveSession
 
@@ -24,8 +29,7 @@ ANALYZING = "캐릭터의 얼굴과 눈·입을 분석하고 있어요"
 
 def ask_box(parent, path):
     """EXIF 보정 후 원본 픽셀 좌표를 반환한다. Tk 호출은 메인 스레드에서만 한다."""
-    with Image.open(path) as source:
-        image = ImageOps.exif_transpose(source).convert("RGB")
+    image = open_rgb(path)
     ow, oh = image.size
     image.thumbnail((min(940, parent.winfo_screenwidth()-100),
                      min(650, parent.winfo_screenheight()-210)))
@@ -288,7 +292,7 @@ class AvatarApp:
 
     def choose(self):
         name = filedialog.askopenfilename(parent=self.root, title="캐릭터 이미지 선택",
-            filetypes=[("이미지", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"), ("모든 파일", "*")])
+                                          filetypes=IMAGE_FILETYPES)
         if not name:
             return
         path = Path(name)

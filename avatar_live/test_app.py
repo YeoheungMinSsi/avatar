@@ -57,6 +57,20 @@ class AppLifecycleTests(unittest.TestCase):
             self.pending.popleft()()
             time.sleep(.001)
 
+    def test_app_and_command_picker_share_image_formats(self):
+        from . import picker
+
+        self.app.manual.get.return_value = False
+        with patch("tkinter.filedialog.askopenfilename", return_value="그림.HEIC") as select, \
+                patch("tkinter.Tk"), patch.object(self.app, "load") as load:
+            self.app.choose()
+            selected = picker.choose_image()
+            load.assert_called_once_with(selected, None)
+            self.assertEqual(selected.name, "그림.HEIC")
+            self.assertEqual(select.call_count, 2)
+            for call in select.call_args_list:
+                self.assertEqual(call.kwargs["filetypes"], picker.IMAGE_FILETYPES)
+
     def test_close_during_tracker_load_does_not_open_camera(self):
         self.tracker.side_effect = lambda: self.block(MagicMock())
         self.app.toggle_camera()

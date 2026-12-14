@@ -4,8 +4,13 @@ import json
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import ImageDraw, ImageOps
 import torch
+
+if "." in __package__:
+    from ..character_image import open_rgb
+else:
+    from character_image import open_rgb
 
 from .prepare_dataset import INPUT_SIZE, ROOT, TRAIN_SIZE, create_face_detector, letterbox_image
 from .pyramid import PyramidDetector, is_pyramid_state
@@ -174,11 +179,7 @@ def main():
     if args.threshold is not None and not 0 < args.threshold <= 1:
         parser.error("--threshold는 0보다 크고 1 이하여야 합니다.")
     weights = args.weights or weights_path()
-    with Image.open(args.image) as src:
-        image = ImageOps.exif_transpose(src).convert("RGBA")
-        background = Image.new("RGB", image.size, (114, 114, 114))
-        background.paste(image, mask=image.getchannel("A"))
-        image = background
+    image = open_rgb(args.image)
     model = load_model(weights)
     retry = not (args.no_retry or args.fast)
     faces = detect_faces(model, image, args.threshold, args.fast, retry)

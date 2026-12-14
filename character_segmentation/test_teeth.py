@@ -30,6 +30,22 @@ def profile(style, count=7):
 
 
 class TeethTests(unittest.TestCase):
+    def test_shallow_periodic_teeth_need_visible_evidence(self):
+        def classify(periods, brightness=230, width=100):
+            phase = np.arange(width)*2*np.pi*periods/width
+            depth = 16 + np.rint(np.sin(phase)*1.25)
+            labels = (np.arange(28)[:, None] < depth).astype(np.uint8)*4
+            rgb = np.full((*labels.shape, 3), brightness, dtype=np.uint8)
+            return analyze(((0, 0), labels), rgb)["rows"]["upper_teeth"]
+
+        row = classify(7)
+        self.assertEqual(row["style"], "shark")
+        self.assertEqual(row["evidence"], "periodicity")
+        self.assertFalse(row["tips"])
+        self.assertNotEqual(classify(2)["style"], "shark")
+        self.assertNotEqual(classify(7, brightness=145)["style"], "shark")
+        self.assertNotEqual(classify(7, width=32)["style"], "shark")
+
     def test_shape_and_tip_measurements(self):
         for style, n in (("normal", 0), ("single", 1), ("double", 2), ("shark", 7)):
             desc = profile(style)

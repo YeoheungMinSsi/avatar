@@ -4,6 +4,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+if "." in __package__:
+    from ..character_image import IMAGE_FILETYPES
+else:
+    from character_image import IMAGE_FILETYPES
+
 
 def choose_image():
     try:
@@ -17,7 +22,7 @@ def choose_image():
         window.withdraw()
         filename = filedialog.askopenfilename(
             parent=window, title="캐릭터 얼굴 이미지 선택",
-            filetypes=[("이미지", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"), ("모든 파일", "*")])
+            filetypes=IMAGE_FILETYPES)
         return Path(filename) if filename else None
     except tk.TclError as exc:
         raise RuntimeError('파일 선택창을 열지 못했습니다. --image "character.png"로 경로를 지정하세요.') from exc

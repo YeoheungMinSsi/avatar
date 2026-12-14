@@ -5,13 +5,15 @@ import math
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 import torch
 
 if "." in __package__:
     from ..character_detector import detect_image as detector
+    from ..character_image import open_rgb
 else:
     from character_detector import detect_image as detector
+    from character_image import open_rgb
 
 from . import COUNT, RESULTS, as58, groups_for, weights_path
 from .fangs import mouth_details
@@ -117,14 +119,6 @@ def draw_faces(image, faces):
             r = radius + 1
             draw.polygon([(x-r, y-r), (x+r, y-r), (x, y+r)], fill="#ffcb54", outline="#20232e")
     return result
-
-
-def open_rgb(path):
-    with Image.open(path) as source:
-        image = ImageOps.exif_transpose(source).convert("RGBA")
-        rgb = Image.new("RGB", image.size, (114, 114, 114))
-        rgb.paste(image, mask=image.getchannel("A"))
-        return rgb
 
 
 def main():

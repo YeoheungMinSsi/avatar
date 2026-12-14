@@ -71,6 +71,23 @@ def face_labels(rgb, parts):
     return labels
 
 
+def aligned_sample(row, task):
+    points = np.asarray(row["landmarks"], np.float32)
+    if points.shape != (28, 3) or not np.isfinite(points).all() or points[:, 2].mean() < .5:
+        return None
+    square = face_square(points[:, :2])
+    if square[2] < 38:
+        return None
+    if task == "head":
+        square = head_square(points[:, :2])
+    rgb = aligned(np.array(Image.open(io.BytesIO(row["image"]["bytes"])).convert("RGB")), square)
+    parts = aligned(np.array(Image.open(io.BytesIO(row["parse"]["bytes"]))), square, True)
+    labels = head_labels(parts) if task == "head" else face_labels(rgb, parts)
+    if (labels == 1).sum() < (160 if task == "head" else 400):
+        return None
+    return np.dstack((rgb, labels))
+
+
 def prepare_faces(task="face"):
     import pyarrow.parquet as pq
     seen = set()
@@ -83,21 +100,11 @@ def prepare_faces(task="face"):
                     for row in batch.to_pylist():
                         if row["rating"] != "g" or row["md5"] in seen:
                             continue
-                        points = np.asarray(row["landmarks"], np.float32)
-                        if not np.isfinite(points).all() or points[:, 2].mean() < .5:
-                            continue
-                        square = face_square(points[:, :2])
-                        if square[2] < 38:
-                            continue
-                        if task == "head":
-                            square = head_square(points[:, :2])
-                        rgb = aligned(np.array(Image.open(io.BytesIO(row["image"]["bytes"])).convert("RGB")), square)
-                        parts = aligned(np.array(Image.open(io.BytesIO(row["parse"]["bytes"]))), square, True)
-                        labels = head_labels(parts) if task == "head" else face_labels(rgb, parts)
-                        if (labels == 1).sum() < (160 if task == "head" else 400):
+                        sample = aligned_sample(row, task)
+                        if sample is None:
                             continue
                         seen.add(row["md5"])
-                        out.write(np.dstack((rgb, labels)).tobytes())
+                        out.write(sample.tobytes())
                         count += 1
         if not count:
             raise ValueError("python -m character_segmentation.download 를 먼저 실행하세요.")

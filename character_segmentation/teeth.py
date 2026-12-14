@@ -5,7 +5,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .extract import as58
+if "." in __package__:
+    from ..character_landmark import as58
+else:
+    from character_landmark import as58
 
 SAMPLES = Path(__file__).with_name("teeth_samples.json")
 ROWS = ("upper_teeth", "lower_teeth")
@@ -91,6 +94,22 @@ def row_shape(mask, left, width, lower, origin):
     return info
 
 
+def repeated_teeth(mask, left, width):
+    """끝이 뭉개진 밝은 치열에서 입술 곡선을 제거하고 뚜렷한 반복만 확인한다."""
+    if width < 40:
+        return False
+    depth = mask[:, left:left+width].sum(0).astype(np.float32)
+    active = np.flatnonzero(depth)
+    if len(active) < .35*width or np.ptp(active) < .65*width:
+        return False
+    smooth = cv2.GaussianBlur(depth[None], (0, 1), .055*width)[0]
+    power = np.abs(np.fft.rfft(depth-smooth))**2
+    # 한 쌍의 덧니, 완만한 기울기, 네 픽셀보다 좁은 주기의 잡음을 제외한다.
+    peak = power[5:min(width//4, 16)+1].max()
+    amplitude = 2*np.sqrt(peak)/width
+    return bool(amplitude >= max(.85, .009*width) and peak > .5*power[2:].sum())
+
+
 def analyze(region, rgb=None):
     result = dict(style="none", rows={})
     if region is None:
@@ -118,6 +137,9 @@ def analyze(region, rgb=None):
                 detail = row_shape(core, left, width, i == 5, origin)
                 if detail["style"] == "shark":
                     row = detail
+                elif row["style"] in ("normal", "unknown") and repeated_teeth(mask, left, width):
+                    # 주기로 확인한 경우 개별 끝점은 추정해 넣지 않는다.
+                    row = dict(style="shark", tips=[], evidence="periodicity")
             row["color"] = np.median(colors, axis=0).round().astype(int).tolist()
         if mask.any():
             cols = np.nonzero(mask)[1]

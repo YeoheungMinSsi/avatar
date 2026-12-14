@@ -25,6 +25,9 @@
 - [13단계 · 큰 회전에서 얼굴 변형 중지](changes/2026-12-14_pose_guard.md)
 - [14단계 · 웹캠과 캐릭터 선택 데스크톱 앱](changes/2026-12-14_desktop_app.md)
 - [15단계 · 앱 종료와 웹캠 중지, 추적 안내 수정](changes/2026-12-14_app_lifecycle.md)
+- [캐릭터 얼굴·머리·입 분할 구조 비교 및 추가 학습](changes/2026-12-14_segmentation_tuning.md)
+- [눈썹·눈·홍채 경계 학습과 분할 성능 비교](changes/2026-12-14_eye_segmentation.md)
+- [캐릭터 이미지 선택과 HEIC·AVIF·GIF 등 입력 형식 확장](changes/2026-12-14_character_image_formats.md)
 - [상위 프로젝트의 avatar 하위 저장소 연결](changes/2026-12-14_avatar_submodule.md)
 
 12월 10일부터 12일까지의 이전 기록은 [changes 폴더](changes/)에 보존했습니다.

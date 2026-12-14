@@ -11,6 +11,7 @@ torchvision==0.29.2 ; sys_platform == "darwin" and platform_machine == "arm64"
 torch ; (sys_platform != "win32" or platform_machine != "AMD64") and (sys_platform != "darwin" or platform_machine != "arm64")
 torchvision ; (sys_platform != "win32" or platform_machine != "AMD64") and (sys_platform != "darwin" or platform_machine != "arm64")
 
-pillow
+pillow>=11.3
+pillow-heif>=1.0
 opencv-python
 numpy
