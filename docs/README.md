@@ -23,6 +23,7 @@
 - [11단계 · 일반 등급 상어 이빨 자료 검수](changes/2026-12-14_shark_collection.md)
 - [12단계 · 표정 미세 떨림과 반응 속도](changes/2026-12-14_adaptive_motion.md)
 - [13단계 · 큰 회전에서 얼굴 변형 중지](changes/2026-12-14_pose_guard.md)
+- [14단계 · 웹캠과 캐릭터 선택 데스크톱 앱](changes/2026-12-14_desktop_app.md)
 
 12월 10일부터 12일까지의 이전 기록은 [changes 폴더](changes/)에 보존했습니다.
 

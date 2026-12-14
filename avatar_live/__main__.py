@@ -106,7 +106,7 @@ def parse_args(argv=None):
     return args
 
 
-def prepare(args):
+def prepare(args, *, layer_dir=None):
     path = args.layers
     if not path:
         opts = argparse.Namespace(**vars(args))
@@ -117,7 +117,7 @@ def prepare(args):
             opts.box = choose_box(open_source(opts.image)[0])
             if opts.box is None:
                 return None
-        opts.no_gui, opts.all_faces, opts.out, opts.threshold = True, False, None, None
+        opts.no_gui, opts.all_faces, opts.out, opts.threshold = True, False, layer_dir, None
         path = extract_image(opts, select_box=None if args.no_gui else choose_box)
         if path is None:
             return None
